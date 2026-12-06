@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>WeDoc — Open-Source Collaborative Wiki &amp; Native macOS Desktop App</title>
+    <title>WeDoc 2.0 — Offline-First Collaborative Wiki, Knowledge Graph &amp; macOS App</title>
     <meta
       name="description"
-      content="WeDoc is a fast, open-source collaborative wiki, knowledge base, and native macOS desktop app. Real-time multiplayer editing, built-in diagrams, spaces, and 60-second Docker self-hosting."
+      content="WeDoc 2.0 is a zero-setup, offline-first collaborative wiki and native macOS desktop app with interactive Visual Knowledge Graph, bidirectional [[Wikilinks]], and optional Docker team sync. No Docker required to start."
     />
     <meta
       name="keywords"
-      content="WeDoc, collaborative wiki, open source knowledge base, Notion alternative, Confluence alternative, macOS wiki desktop app, self-hosted documentation, real-time editor, Mermaid, Draw.io, Excalidraw"
+      content="WeDoc, offline wiki macOS, knowledge graph app, wikilinks, backlinks, Obsidian alternative, Notion alternative, collaborative wiki, open source knowledge base, self-hosted documentation"
     />
     <meta name="author" content="WeDoc" />
     <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
@@ -72,13 +72,13 @@
             "name": "WeDoc Desktop",
             "applicationCategory": "ProductivityApplication",
             "operatingSystem": "macOS 12+ (Apple Silicon & Intel)",
-            "softwareVersion": "1.0.0",
+            "softwareVersion": "2.0.0",
             "license": "https://www.gnu.org/licenses/agpl-3.0.en.html",
             "url": "https://getwedoc.github.io/",
-            "downloadUrl": "https://github.com/getwedoc/wedoc/releases/download/v1.0.0/WeDoc-1.0.0-arm64.dmg",
-            "installUrl": "https://github.com/getwedoc/wedoc/releases/tag/v1.0.0",
+            "downloadUrl": "https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0-arm64.dmg",
+            "installUrl": "https://github.com/getwedoc/wedoc/releases/tag/v2.0.0",
             "image": "https://getwedoc.github.io/assets/og-image.png",
-            "description": "Open-source collaborative wiki, real-time editor, and knowledge base with a native macOS desktop client and Docker self-hosted server.",
+            "description": "Zero-setup offline-first collaborative wiki, interactive visual knowledge graph with [[Wikilinks]], and optional real-time team server.",
             "offers": {
               "@type": "Offer",
               "price": "0",
@@ -806,26 +806,26 @@
 
           <div class="badge">
             <span class="badge-dot"></span>
-            v1.0.0 Released · Free &amp; Open Source (AGPL-3.0)
+            v2.0.0 Released · Zero Setup Required · Visual Knowledge Graph
           </div>
 
-          <h1>Your team's knowledge base, native on your desktop.</h1>
+          <h1>Write instantly offline. Visualize how your ideas connect.</h1>
           <p class="hero-sub">
-            <strong>WeDoc</strong> combines a fast, real-time collaborative wiki with a sleek downloadable macOS desktop app. Write docs, sketch diagrams, organize spaces, and host your own data with Docker.
+            <strong>WeDoc 2.0</strong> opens straight into a fast local workspace on your Mac — <strong>no Docker, no server, no account required</strong>. Link ideas with <code>[[Wikilinks]]</code>, explore your interactive <strong>Visual Knowledge Graph</strong>, and connect a Team Server whenever you're ready.
           </p>
 
           <div id="download" class="download-grid">
             <a
               id="dl-arm64"
               class="dl-card recommended"
-              href="https://github.com/getwedoc/wedoc/releases/download/v1.0.0/WeDoc-1.0.0-arm64.dmg"
+              href="https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0-arm64.dmg"
             >
               <div>
                 <div class="dl-title">
                   macOS Apple Silicon
                   <span class="dl-tag">M1 – M4</span>
                 </div>
-                <div class="dl-meta">WeDoc-1.0.0-arm64.dmg · 104 MB</div>
+                <div class="dl-meta">WeDoc-2.0.0-arm64.dmg · Zero-Setup App</div>
               </div>
               <span class="dl-arrow" aria-hidden="true">↓</span>
             </a>
@@ -833,23 +833,23 @@
             <a
               id="dl-x64"
               class="dl-card"
-              href="https://github.com/getwedoc/wedoc/releases/download/v1.0.0/WeDoc-1.0.0.dmg"
+              href="https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0.dmg"
             >
               <div>
                 <div class="dl-title">
                   macOS Intel
                   <span class="dl-tag">x64</span>
                 </div>
-                <div class="dl-meta">WeDoc-1.0.0.dmg · 108 MB</div>
+                <div class="dl-meta">WeDoc-2.0.0.dmg · Zero-Setup App</div>
               </div>
               <span class="dl-arrow" aria-hidden="true">↓</span>
             </a>
           </div>
 
           <div class="hero-meta">
-            <span>Requires macOS 12+</span>
+            <span>Requires macOS 12+ · Works 100% Offline</span>
             <span>·</span>
-            <a href="https://github.com/getwedoc/wedoc/releases/tag/v1.0.0" target="_blank" rel="noreferrer">
+            <a href="https://github.com/getwedoc/wedoc/releases/tag/v2.0.0" target="_blank" rel="noreferrer">
               All Release Assets (.dmg, .zip, SHA-256)
             </a>
             <span>·</span>
@@ -919,38 +919,38 @@
           <div class="features">
             <article class="feature-card">
               <div class="feature-icon" aria-hidden="true">⚡</div>
-              <h3>Real-Time Collaboration</h3>
-              <p>Edit pages together with zero conflicts powered by CRDT synchronization, live cursors, comments, and full version history.</p>
+              <h3>Zero-Setup Instant Local Mode</h3>
+              <p>Double-click WeDoc and start writing in 2 seconds. No Docker, no account, and no server required — every page mirrors to clean Markdown in <code>~/Documents/WeDoc</code>.</p>
             </article>
 
             <article class="feature-card">
-              <div class="feature-icon" aria-hidden="true">📐</div>
-              <h3>Built-In Diagrams</h3>
-              <p>Create and embed Mermaid, Draw.io, and Excalidraw diagrams right inside your documentation without switching tools.</p>
+              <div class="feature-icon" aria-hidden="true">🕸️</div>
+              <h3>Visual Knowledge Graph</h3>
+              <p>Press <code>⌘G</code> to explore a 60fps interactive force-directed graph of your entire workspace — color-coded by space, with hover neighborhood highlighting and node inspection.</p>
             </article>
 
             <article class="feature-card">
-              <div class="feature-icon" aria-hidden="true">🗂️</div>
-              <h3>Spaces &amp; Permissions</h3>
-              <p>Organize engineering, product, and operations docs into structured spaces with nested page trees, groups, and access controls.</p>
+              <div class="feature-icon" aria-hidden="true">🔗</div>
+              <h3>Bidirectional [[Wikilinks]] &amp; Backlinks</h3>
+              <p>Type <code>[[</code> for live page autocomplete, automatic backlinks with context snippets, ghost nodes for planned topics, and auto-updating links when you rename pages.</p>
             </article>
 
             <article class="feature-card">
-              <div class="feature-icon" aria-hidden="true">🖥️</div>
-              <h3>Native macOS App</h3>
-              <p>Dedicated WeDoc window with native menus, keyboard shortcuts (⌘[, ⌘], ⌘⇧S), multi-workspace switching, and local server auto-detection.</p>
+              <div class="feature-icon" aria-hidden="true">🌐</div>
+              <h3>Hybrid Team Server Mode</h3>
+              <p>Press <code>⌘⇧S</code> anytime to switch from offline Local Mode to a collaborative WeDoc Team Server for real-time multiplayer editing, comments, and Draw.io/Mermaid diagrams.</p>
             </article>
 
             <article class="feature-card">
-              <div class="feature-icon" aria-hidden="true">🐳</div>
-              <h3>60-Second Self-Hosting</h3>
-              <p>Deploy your private WeDoc server anywhere with Docker Compose, PostgreSQL, and Redis — you stay in complete control of your data.</p>
+              <div class="feature-icon" aria-hidden="true">🔍</div>
+              <h3>Instant ⌘K Search &amp; Slash Blocks</h3>
+              <p>Jump to any note across spaces in milliseconds with <code>⌘K</code>, format effortlessly with <code>/</code> slash commands, and export clean Markdown files with 1 click.</p>
             </article>
 
             <article class="feature-card">
               <div class="feature-icon" aria-hidden="true">🔓</div>
-              <h3>100% Open Source</h3>
-              <p>Licensed under AGPL-3.0 with transparent source code, verifiable SHA-256 release checksums, and Markdown/HTML import &amp; export.</p>
+              <h3>100% Open Source &amp; Private</h3>
+              <p>Licensed under GNU AGPL-3.0 with verifiable SHA-256 release checksums. Your notes stay on your Mac or your own infrastructure — never locked inside a proprietary cloud.</p>
             </article>
           </div>
         </div>
@@ -988,9 +988,16 @@ docker compose up -d --build
 
           <div class="faq-list">
             <details open>
+              <summary>Do I need Docker or a server to use WeDoc? <span>+</span></summary>
+              <p>
+                <strong>No!</strong> WeDoc 2.0 opens straight into a fast, offline Local Workspace on your Mac with zero setup. Docker self-hosting is completely optional for teams that want shared multiplayer servers.
+              </p>
+            </details>
+
+            <details>
               <summary>Which macOS installer should I choose? <span>+</span></summary>
               <p>
-                Choose <strong>WeDoc-1.0.0-arm64.dmg</strong> if you have an Apple Silicon Mac (M1, M2, M3, or M4). Choose <strong>WeDoc-1.0.0.dmg</strong> if you have an Intel-based Mac.
+                Choose <strong>WeDoc-2.0.0-arm64.dmg</strong> if you have an Apple Silicon Mac (M1, M2, M3, or M4). Choose <strong>WeDoc-2.0.0.dmg</strong> if you have an Intel-based Mac.
               </p>
             </details>
 

@@ -262,11 +262,15 @@
     <div class="card">
       <div class="header">
         <img class="logo" src="../assets/icon.png" alt="WeDoc" />
-        <h1>Welcome to WeDoc</h1>
+        <h1>Connect Team Server</h1>
         <p class="subtitle">
-          Enter your WeDoc workspace server URL to connect.
+          Connect to a hosted or self-hosted WeDoc workspace for real-time team collaboration — or jump straight back to your offline Local Workspace.
         </p>
       </div>
+
+      <button id="back-local" class="btn-ghost" type="button" style="width:100%;margin-bottom:16px;padding:10px 14px;">
+        ← Use Offline Local Workspace (No Server Needed)
+      </button>
 
       <form id="connect-form">
         <div class="field">
@@ -385,6 +389,10 @@
 
       connectLocalBtn.addEventListener("click", () => {
         doConnect("http://localhost:3000", "Local WeDoc");
+      });
+
+      document.getElementById("back-local").addEventListener("click", () => {
+        window.wedocDesktop.openLocalWorkspace();
       });
 
       (async () => {

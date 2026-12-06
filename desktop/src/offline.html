@@ -109,6 +109,7 @@
       <div class="actions">
         <button id="retry" class="primary" type="button">Retry Connection</button>
         <button id="switch" class="secondary" type="button">Switch Server</button>
+        <button id="go-local" class="secondary" type="button">Local Mode</button>
       </div>
     </div>
     <script>
@@ -124,6 +125,9 @@
       });
       document.getElementById("switch").addEventListener("click", () => {
         window.wedocDesktop.openServerPicker();
+      });
+      document.getElementById("go-local").addEventListener("click", () => {
+        window.wedocDesktop.openLocalWorkspace();
       });
     </script>
   </body>

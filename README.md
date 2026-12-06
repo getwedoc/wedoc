@@ -19,24 +19,24 @@
 
 ## Download WeDoc Desktop (macOS)
 
-Grab the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v1.0.0)** or **[getwedoc.github.io](https://getwedoc.github.io/)**:
+Grab the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v2.0.0)** or **[getwedoc.github.io](https://getwedoc.github.io/)** — **no Docker or server required**:
 
 | Platform | Architecture | Download |
 | --- | --- | --- |
-| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-1.0.0-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v1.0.0/WeDoc-1.0.0-arm64.dmg) |
-| macOS 12+ | Intel (x64) | [WeDoc-1.0.0.dmg](https://github.com/getwedoc/wedoc/releases/download/v1.0.0/WeDoc-1.0.0.dmg) |
+| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-2.0.0-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0-arm64.dmg) |
+| macOS 12+ | Intel (x64) | [WeDoc-2.0.0.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0.dmg) |
 
 > **First Launch on macOS (Unsigned Community Build):** After moving `WeDoc.app` to Applications, right-click `WeDoc.app` → **Open** once (or run `xattr -cr /Applications/WeDoc.app`).
 
 ---
 
-## Key Features
+## Key Features (v2.0)
 
-- **Real-Time Collaborative Editor:** Multiplayer editing with CRDT sync, slash commands, tables, code blocks, callouts, and inline comments.
-- **Built-In Diagramming:** Native Mermaid, Draw.io, and Excalidraw support inside pages.
-- **Spaces & Permissions:** Organize teams and documentation into spaces with nested pages, groups, and history.
-- **Native macOS Desktop Client:** Fast Electron app with native menus, keyboard shortcuts (`⌘[`, `⌘]`, `⌘⇧S`), multi-workspace switching, and local server auto-detection.
-- **Self-Hosted with Docker:** Full data ownership with PostgreSQL + Redis + Docker Compose.
+- **Zero-Setup Instant Local Workspace:** Double-click `WeDoc.app` and write immediately — works 100% offline with automatic Markdown mirrors in `~/Documents/WeDoc`. No Docker or login required.
+- **Visual Knowledge Graph (`⌘G`):** Interactive 60fps force-directed graph mapping every connected page across spaces with drag, zoom, space filters, and neighborhood highlighting.
+- **Bidirectional `[[Wikilinks]]` & Backlinks:** Live `[[` autocomplete, automatic linked mentions with snippets, ghost nodes for planned pages, and automatic link updates on rename.
+- **Hybrid Team Server Mode (`⌘⇧S`):** Connect anytime to a hosted or self-hosted WeDoc server for real-time multiplayer editing, comments, and Mermaid/Draw.io/Excalidraw diagrams.
+- **Fast Native macOS App:** Instant `⌘K` command palette, `/` slash command blocks, and 1-click Markdown export.
 
 ---
 

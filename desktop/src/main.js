@@ -10,28 +10,40 @@ const {
 } = require("electron");
 const fs = require("fs");
 const path = require("path");
+const { LocalVaultStore } = require("./local-store");
 
 const DEFAULT_LOCAL_URL = "http://localhost:3000";
 const CONFIG_FILE = () => path.join(app.getPath("userData"), "wedoc-config.json");
+const DEFAULT_VAULT_DIR = () => path.join(app.getPath("documents"), "WeDoc");
 
 let mainWindow = null;
 let currentServerUrl = null;
 let lastLoadError = null;
+let vaultStore = null;
+
+function getVault() {
+  if (!vaultStore) {
+    vaultStore = new LocalVaultStore(DEFAULT_VAULT_DIR());
+  }
+  return vaultStore;
+}
 
 function readConfig() {
   try {
     const raw = fs.readFileSync(CONFIG_FILE(), "utf8");
     const parsed = JSON.parse(raw);
     return {
+      mode: parsed.mode === "server" ? "server" : "local",
       activeServer: parsed.activeServer || null,
       savedServers: Array.isArray(parsed.savedServers) ? parsed.savedServers : [],
-      windowBounds: parsed.windowBounds || { width: 1280, height: 840 },
+      windowBounds: parsed.windowBounds || { width: 1320, height: 860 },
     };
   } catch {
     return {
+      mode: "local",
       activeServer: null,
       savedServers: [],
-      windowBounds: { width: 1280, height: 840 },
+      windowBounds: { width: 1320, height: 860 },
     };
   }
 }
@@ -107,8 +119,24 @@ function isSameServerOrigin(targetUrl) {
   }
 }
 
+function sendMenuAction(action) {
+  if (!mainWindow) return;
+  mainWindow.webContents.send("wedoc:menu-action", action);
+}
+
+function loadLocalWorkspace() {
+  if (!mainWindow) return;
+  currentServerUrl = null;
+  const cfg = readConfig();
+  cfg.mode = "local";
+  writeConfig(cfg);
+  mainWindow.setTitle("WeDoc — Local Workspace");
+  mainWindow.loadFile(path.join(__dirname, "local.html"));
+}
+
 function loadConnectScreen() {
   if (!mainWindow) return;
+  mainWindow.setTitle("Connect Team Server — WeDoc");
   mainWindow.loadFile(path.join(__dirname, "connect.html"));
 }
 
@@ -128,6 +156,10 @@ function loadServer(url) {
   if (!mainWindow) return;
   const normalized = normalizeServerUrl(url);
   currentServerUrl = normalized;
+  const cfg = readConfig();
+  cfg.mode = "server";
+  cfg.activeServer = normalized;
+  writeConfig(cfg);
   mainWindow.loadURL(normalized);
 }
 
@@ -143,7 +175,12 @@ function buildMenu() {
               { role: "about", label: "About WeDoc" },
               { type: "separator" },
               {
-                label: "Switch Workspace Server…",
+                label: "Local Workspace (Offline)",
+                accelerator: "CmdOrCtrl+Shift+L",
+                click: () => loadLocalWorkspace(),
+              },
+              {
+                label: "Connect Team Server…",
                 accelerator: "CmdOrCtrl+Shift+S",
                 click: () => loadConnectScreen(),
               },
@@ -159,6 +196,36 @@ function buildMenu() {
           },
         ]
       : []),
+    {
+      label: "File",
+      submenu: [
+        {
+          label: "New Page",
+          accelerator: "CmdOrCtrl+N",
+          click: () => sendMenuAction("new-page"),
+        },
+        {
+          label: "Quick Search…",
+          accelerator: "CmdOrCtrl+K",
+          click: () => sendMenuAction("open-search"),
+        },
+        {
+          label: "Toggle Knowledge Graph",
+          accelerator: "CmdOrCtrl+G",
+          click: () => sendMenuAction("toggle-graph"),
+        },
+        { type: "separator" },
+        {
+          label: "Export Page as Markdown…",
+          accelerator: "CmdOrCtrl+Shift+E",
+          click: () => sendMenuAction("export-md"),
+        },
+        {
+          label: "Reveal Local Vault in Finder",
+          click: () => shell.openPath(getVault().vaultDir),
+        },
+      ],
+    },
     {
       label: "Edit",
       submenu: [
@@ -176,6 +243,12 @@ function buildMenu() {
     {
       label: "View",
       submenu: [
+        {
+          label: "Toggle Knowledge Graph",
+          accelerator: "CmdOrCtrl+G",
+          click: () => sendMenuAction("toggle-graph"),
+        },
+        { type: "separator" },
         { role: "reload" },
         { role: "forceReload" },
         { type: "separator" },
@@ -189,8 +262,19 @@ function buildMenu() {
       ],
     },
     {
-      label: "Navigate",
+      label: "Workspace",
       submenu: [
+        {
+          label: "Local Workspace (Offline)",
+          accelerator: "CmdOrCtrl+Shift+L",
+          click: () => loadLocalWorkspace(),
+        },
+        {
+          label: "Connect Team Server…",
+          accelerator: "CmdOrCtrl+Shift+S",
+          click: () => loadConnectScreen(),
+        },
+        { type: "separator" },
         {
           label: "Back",
           accelerator: "CmdOrCtrl+[",
@@ -210,18 +294,6 @@ function buildMenu() {
           },
         },
         {
-          label: "Workspace Home",
-          accelerator: "CmdOrCtrl+Shift+H",
-          click: () => {
-            if (currentServerUrl) {
-              loadServer(currentServerUrl);
-            } else {
-              loadConnectScreen();
-            }
-          },
-        },
-        { type: "separator" },
-        {
           label: "Copy Page Link",
           accelerator: "CmdOrCtrl+Shift+C",
           click: () => {
@@ -230,21 +302,6 @@ function buildMenu() {
               clipboard.writeText(url);
             }
           },
-        },
-        {
-          label: "Open Current Page in Browser",
-          click: () => {
-            const url = mainWindow?.webContents.getURL();
-            if (url && /^https?:\/\//i.test(url)) {
-              shell.openExternal(url);
-            }
-          },
-        },
-        { type: "separator" },
-        {
-          label: "Switch Workspace Server…",
-          accelerator: "CmdOrCtrl+Shift+S",
-          click: () => loadConnectScreen(),
         },
       ],
     },
@@ -262,6 +319,10 @@ function buildMenu() {
       role: "help",
       submenu: [
         {
+          label: "WeDoc Website",
+          click: () => shell.openExternal("https://getwedoc.github.io/"),
+        },
+        {
           label: "About WeDoc Desktop",
           click: () => {
             dialog.showMessageBox(mainWindow, {
@@ -269,7 +330,7 @@ function buildMenu() {
               title: "WeDoc Desktop",
               message: `WeDoc Desktop v${app.getVersion()}`,
               detail:
-                "Collaborative documentation and knowledge base.\nBuilt on Docmost (AGPL-3.0).",
+                "Offline-first collaborative wiki & visual knowledge graph.\nHybrid Local Workspace + Team Server support.\nOpen Source (AGPL-3.0, based on Docmost).",
             });
           },
         },
@@ -282,18 +343,17 @@ function buildMenu() {
 
 function createWindow() {
   const config = readConfig();
-  const bounds = config.windowBounds || { width: 1280, height: 840 };
+  const bounds = config.windowBounds || { width: 1320, height: 860 };
 
   mainWindow = new BrowserWindow({
-    width: bounds.width || 1280,
-    height: bounds.height || 840,
+    width: bounds.width || 1320,
+    height: bounds.height || 860,
     x: bounds.x,
     y: bounds.y,
-    minWidth: 860,
-    minHeight: 600,
+    minWidth: 900,
+    minHeight: 620,
     title: "WeDoc",
-    backgroundColor: nativeTheme.shouldUseDarkColors ? "#1a1b1e" : "#f6f7f9",
-    titleBarStyle: process.platform === "darwin" ? "default" : "default",
+    backgroundColor: nativeTheme.shouldUseDarkColors ? "#0b0f19" : "#f8fafc",
     icon: path.join(__dirname, "..", "assets", "icon.png"),
     show: false,
     webPreferences: {
@@ -326,7 +386,6 @@ function createWindow() {
     mainWindow.setTitle(title.includes("WeDoc") ? title : `${title} — WeDoc`);
   });
 
-  // Open external links in default browser; keep internal WeDoc links in-app
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isSameServerOrigin(url)) {
       mainWindow.loadURL(url);
@@ -351,26 +410,28 @@ function createWindow() {
     "did-fail-load",
     (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
       if (!isMainFrame) return;
-      if (errorCode === -3) return; // Aborted navigation
+      if (errorCode === -3) return;
       if (validatedURL && validatedURL.startsWith("file://")) return;
       loadOfflineScreen(validatedURL || currentServerUrl, errorDescription);
     },
   );
 
-  // If user has a previously configured server, open it directly; otherwise show setup screen
-  if (config.activeServer) {
+  // Default to instant Local Workspace (zero Docker/setup!).
+  // Only auto-open a remote server if user explicitly left WeDoc in server mode.
+  if (config.mode === "server" && config.activeServer) {
     loadServer(config.activeServer);
   } else {
-    loadConnectScreen();
+    loadLocalWorkspace();
   }
 }
 
-// IPC Handlers
+// --- Server / Mode IPC ---
 ipcMain.handle("wedoc:get-config", () => {
   const cfg = readConfig();
   return {
     ...cfg,
     defaultLocalUrl: DEFAULT_LOCAL_URL,
+    vaultDir: getVault().vaultDir,
     version: app.getVersion(),
     lastLoadError,
   };
@@ -382,9 +443,7 @@ ipcMain.handle("wedoc:test-server", async (_event, url) => {
 
 ipcMain.handle("wedoc:connect-server", async (_event, { url, name }) => {
   const check = await checkServerReachable(url);
-  if (!check.ok) {
-    return check;
-  }
+  if (!check.ok) return check;
 
   const normalized = check.url;
   const label =
@@ -396,6 +455,7 @@ ipcMain.handle("wedoc:connect-server", async (_event, { url, name }) => {
     url: normalized,
     lastUsed: new Date().toISOString(),
   });
+  config.mode = "server";
   config.activeServer = normalized;
   config.savedServers = filtered.slice(0, 10);
   writeConfig(config);
@@ -420,7 +480,7 @@ ipcMain.handle("wedoc:retry-connection", () => {
   if (target) {
     loadServer(target);
   } else {
-    loadConnectScreen();
+    loadLocalWorkspace();
   }
   return { ok: true };
 });
@@ -430,11 +490,52 @@ ipcMain.handle("wedoc:open-server-picker", () => {
   return { ok: true };
 });
 
+ipcMain.handle("wedoc:open-local-workspace", () => {
+  loadLocalWorkspace();
+  return { ok: true };
+});
+
 ipcMain.handle("wedoc:open-external", (_event, url) => {
   if (/^https?:\/\//i.test(String(url || ""))) {
     shell.openExternal(url);
   }
   return { ok: true };
+});
+
+// --- Local Vault IPC ---
+ipcMain.handle("wedoc:vault:get-state", () => getVault().getState());
+ipcMain.handle("wedoc:vault:create-space", (_e, payload) =>
+  getVault().createSpace(payload),
+);
+ipcMain.handle("wedoc:vault:delete-space", (_e, spaceId) =>
+  getVault().deleteSpace(spaceId),
+);
+ipcMain.handle("wedoc:vault:create-page", (_e, payload) =>
+  getVault().createPage(payload),
+);
+ipcMain.handle("wedoc:vault:update-page", (_e, payload) =>
+  getVault().updatePage(payload),
+);
+ipcMain.handle("wedoc:vault:delete-page", (_e, pageId) =>
+  getVault().deletePage(pageId),
+);
+ipcMain.handle("wedoc:vault:set-last-page", (_e, pageId) =>
+  getVault().setLastPage(pageId),
+);
+ipcMain.handle("wedoc:vault:reveal-folder", async () => {
+  await shell.openPath(getVault().vaultDir);
+  return { ok: true };
+});
+ipcMain.handle("wedoc:vault:export-md", async (_e, pageId) => {
+  const { filename, markdown } = getVault().exportPageMarkdown(pageId);
+  const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+    title: "Export Page as Markdown",
+    defaultPath: path.join(app.getPath("documents"), filename),
+    filters: [{ name: "Markdown", extensions: ["md"] }],
+  });
+  if (canceled || !filePath) return { ok: false, canceled: true };
+  fs.writeFileSync(filePath, markdown, "utf8");
+  return { ok: true, filePath };
 });
 
 // Single-instance lock
@@ -451,6 +552,7 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     app.setName("WeDoc");
+    getVault(); // Ensure ~/Documents/WeDoc exists on startup
     buildMenu();
     createWindow();
 
