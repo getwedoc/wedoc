@@ -1,0 +1,54 @@
+services:
+  wedoc:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: wedoc:latest
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_URL: ${APP_URL:-http://localhost:3000}
+      APP_SECRET: ${APP_SECRET}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-wedoc}:${POSTGRES_PASSWORD}@db:5432/${POSTGRES_DB:-wedoc}?schema=public
+      REDIS_URL: redis://redis:6379
+      MAIL_FROM_NAME: WeDoc
+    ports:
+      - "${PORT:-3000}:3000"
+    restart: unless-stopped
+    volumes:
+      - wedoc_data:/app/data/storage
+
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-wedoc}
+      POSTGRES_USER: ${POSTGRES_USER:-wedoc}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-wedoc} -d ${POSTGRES_DB:-wedoc}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    volumes:
+      - db_data:/var/lib/postgresql/data
+
+  redis:
+    image: redis:7.2-alpine
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+
+volumes:
+  wedoc_data:
+  db_data:
+  redis_data:
