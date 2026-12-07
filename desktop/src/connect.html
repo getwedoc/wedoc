@@ -3,36 +3,31 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Connect to WeDoc</title>
+    <title>WeDoc Servers</title>
     <style>
       :root {
-        --bg: #f4f6fb;
-        --card: #ffffff;
-        --border: #e2e8f0;
-        --text: #0f172a;
-        --muted: #64748b;
-        --accent: #2563eb;
-        --accent-hover: #1d4ed8;
-        --accent-soft: rgba(37, 99, 235, 0.1);
-        --input-bg: #f8fafc;
+        --bg: #ffffff;
+        --card: #f7f7f7;
+        --surface: #ffffff;
+        --border: rgba(0, 0, 0, 0.11);
+        --text: #0a0a0a;
+        --muted: #52525b;
+        --accent: #0a0a0a;
+        --accent-fg: #ffffff;
         --danger: #dc2626;
-        --success: #16a34a;
-        --shadow: 0 20px 50px rgba(15, 23, 42, 0.08);
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #0f1117;
-          --card: #181b24;
-          --border: #2a2f3d;
-          --text: #f1f5f9;
-          --muted: #94a3b8;
-          --accent: #3b82f6;
-          --accent-hover: #2563eb;
-          --accent-soft: rgba(59, 130, 246, 0.16);
-          --input-bg: #11141c;
+          --bg: #000000;
+          --card: #0a0a0a;
+          --surface: #121214;
+          --border: rgba(255, 255, 255, 0.12);
+          --text: #fafafa;
+          --muted: #a1a1aa;
+          --accent: #ffffff;
+          --accent-fg: #000000;
           --danger: #f87171;
-          --success: #4ade80;
-          --shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
         }
       }
       * {
@@ -41,7 +36,7 @@
       body {
         margin: 0;
         min-height: 100vh;
-        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
         background: var(--bg);
         color: var(--text);
         display: flex;
@@ -52,158 +47,146 @@
       }
       .card {
         width: 100%;
-        max-width: 460px;
+        max-width: 470px;
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 18px;
-        padding: 36px 34px 30px;
-        box-shadow: var(--shadow);
+        padding: 34px 32px 28px;
       }
       .header {
         display: flex;
         flex-direction: column;
         align-items: center;
         text-align: center;
-        margin-bottom: 26px;
+        margin-bottom: 24px;
       }
       .logo {
-        width: 84px;
-        height: 84px;
+        width: 68px;
+        height: 68px;
         margin-bottom: 14px;
+        border-radius: 16px;
       }
       h1 {
         margin: 0;
-        font-size: 24px;
+        font-size: 22px;
         font-weight: 700;
         letter-spacing: -0.02em;
       }
       .subtitle {
-        margin: 6px 0 0;
-        font-size: 14px;
+        margin: 8px 0 0;
+        font-size: 13.5px;
         color: var(--muted);
-        line-height: 1.45;
+        line-height: 1.5;
+      }
+      .local-card {
+        width: 100%;
+        padding: 14px 16px;
+        border-radius: 12px;
+        border: 1px solid var(--border);
+        background: var(--surface);
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 20px;
+      }
+      .local-meta {
+        min-width: 0;
+      }
+      .local-title {
+        font-size: 13.5px;
+        font-weight: 600;
+      }
+      .local-desc {
+        font-size: 12px;
+        color: var(--muted);
+        margin-top: 2px;
+      }
+      .divider {
+        height: 1px;
+        background: var(--border);
+        margin: 18px 0;
       }
       .field {
         margin-bottom: 14px;
       }
       label {
         display: block;
-        font-size: 12.5px;
+        font-size: 12px;
         font-weight: 600;
         margin-bottom: 6px;
         color: var(--muted);
       }
       input {
         width: 100%;
-        padding: 11px 13px;
-        font-size: 14px;
+        padding: 10px 13px;
+        font-size: 13.5px;
         border-radius: 10px;
         border: 1px solid var(--border);
-        background: var(--input-bg);
+        background: var(--surface);
         color: var(--text);
         outline: none;
-        transition: border-color 0.15s, box-shadow 0.15s;
+        transition: border-color 0.16s var(--ease);
       }
       input:focus {
         border-color: var(--accent);
-        box-shadow: 0 0 0 3px var(--accent-soft);
+      }
+      button {
+        font-family: inherit;
+        cursor: pointer;
+        border-radius: 10px;
+        font-weight: 600;
+        transition: transform 0.14s var(--ease), opacity 0.14s var(--ease), background 0.14s var(--ease);
+      }
+      button:active:not(:disabled) {
+        transform: scale(0.97);
       }
       .btn-primary {
         width: 100%;
-        margin-top: 6px;
-        padding: 12px 16px;
-        border: none;
-        border-radius: 10px;
+        margin-top: 4px;
+        padding: 11px 16px;
+        border: 1px solid var(--accent);
         background: var(--accent);
-        color: #fff;
-        font-size: 14.5px;
-        font-weight: 600;
-        cursor: pointer;
-        transition: background 0.15s, transform 0.05s, opacity 0.15s;
+        color: var(--accent-fg);
+        font-size: 14px;
       }
       .btn-primary:hover:not(:disabled) {
-        background: var(--accent-hover);
-      }
-      .btn-primary:active:not(:disabled) {
-        transform: scale(0.99);
+        opacity: 0.9;
       }
       .btn-primary:disabled {
-        opacity: 0.65;
+        opacity: 0.6;
         cursor: wait;
       }
-      .status {
-        margin-top: 12px;
-        font-size: 13px;
-        min-height: 18px;
-        line-height: 1.4;
-      }
-      .status.error {
-        color: var(--danger);
-      }
-      .status.ok {
-        color: var(--success);
-      }
-      .local-banner {
-        margin-top: 18px;
-        padding: 12px 14px;
-        border-radius: 12px;
-        border: 1px solid var(--border);
-        background: var(--input-bg);
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 12px;
-      }
-      .local-info {
-        display: flex;
-        align-items: center;
-        gap: 10px;
-        min-width: 0;
-      }
-      .dot {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        background: var(--muted);
-        flex-shrink: 0;
-      }
-      .dot.online {
-        background: var(--success);
-        box-shadow: 0 0 0 4px rgba(22, 163, 74, 0.18);
-      }
-      .local-title {
-        font-size: 13px;
-        font-weight: 600;
-      }
-      .local-url {
-        font-size: 12px;
-        color: var(--muted);
-      }
-      .btn-ghost {
-        padding: 7px 12px;
-        border-radius: 8px;
+      .btn-secondary {
+        padding: 8px 13px;
         border: 1px solid var(--border);
         background: var(--card);
         color: var(--text);
         font-size: 12.5px;
-        font-weight: 600;
-        cursor: pointer;
         flex-shrink: 0;
       }
-      .btn-ghost:hover {
-        border-color: var(--accent);
-        color: var(--accent);
+      .btn-secondary:hover {
+        background: var(--border);
+      }
+      .status {
+        margin-top: 10px;
+        font-size: 12.5px;
+        min-height: 18px;
+        color: var(--muted);
+      }
+      .status.error {
+        color: var(--danger);
       }
       .saved {
-        margin-top: 22px;
+        margin-top: 20px;
         border-top: 1px solid var(--border);
         padding-top: 16px;
       }
       .saved-label {
-        font-size: 11.5px;
-        font-weight: 600;
+        font-size: 11px;
+        font-weight: 700;
         text-transform: uppercase;
-        letter-spacing: 0.05em;
+        letter-spacing: 0.06em;
         color: var(--muted);
         margin-bottom: 10px;
       }
@@ -211,11 +194,12 @@
         display: flex;
         align-items: center;
         justify-content: space-between;
-        padding: 9px 11px;
+        padding: 9px 12px;
         border-radius: 10px;
         border: 1px solid var(--border);
+        background: var(--surface);
         margin-bottom: 8px;
-        gap: 8px;
+        gap: 10px;
       }
       .server-meta {
         cursor: pointer;
@@ -223,32 +207,18 @@
         flex: 1;
       }
       .server-name {
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 600;
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
       }
       .server-url {
-        font-size: 12px;
+        font-size: 11.5px;
         color: var(--muted);
         white-space: nowrap;
         overflow: hidden;
         text-overflow: ellipsis;
-      }
-      .remove-btn {
-        border: none;
-        background: transparent;
-        color: var(--muted);
-        cursor: pointer;
-        font-size: 16px;
-        line-height: 1;
-        padding: 4px 6px;
-        border-radius: 6px;
-      }
-      .remove-btn:hover {
-        color: var(--danger);
-        background: var(--input-bg);
       }
       .footer {
         margin-top: 18px;
@@ -262,58 +232,53 @@
     <div class="card">
       <div class="header">
         <img class="logo" src="../assets/icon.png" alt="WeDoc" />
-        <h1>Connect Team Server</h1>
+        <h1>WeDoc Workspaces</h1>
         <p class="subtitle">
-          Connect to a hosted or self-hosted WeDoc workspace for real-time team collaboration — or jump straight back to your offline Local Workspace.
+          Run your built-in offline WeDoc workspace with zero Docker, or connect to any remote or LAN team server.
         </p>
       </div>
 
-      <button id="back-local" class="btn-ghost" type="button" style="width:100%;margin-bottom:16px;padding:10px 14px;">
-        ← Use Offline Local Workspace (No Server Needed)
-      </button>
+      <div class="local-card">
+        <div class="local-meta">
+          <div class="local-title">Built-In Local WeDoc</div>
+          <div class="local-desc">Offline workspace with Wi-Fi sharing</div>
+        </div>
+        <button id="open-local" class="btn-secondary" type="button">
+          Open Local
+        </button>
+      </div>
+
+      <div class="divider"></div>
 
       <form id="connect-form">
         <div class="field">
-          <label for="server-url">Workspace Server URL</label>
+          <label for="server-url">Remote or LAN Server URL</label>
           <input
             id="server-url"
             type="text"
-            placeholder="https://docs.yourcompany.com or http://localhost:3000"
+            placeholder="https://docs.company.com or http://192.168.1.20:4747"
             autocomplete="off"
             spellcheck="false"
             required
           />
         </div>
         <div class="field">
-          <label for="server-name">Label (optional)</label>
+          <label for="server-name">Workspace Label (optional)</label>
           <input
             id="server-name"
             type="text"
-            placeholder="e.g. Team Wiki or Local WeDoc"
+            placeholder="Engineering Team"
             autocomplete="off"
           />
         </div>
         <button id="connect-btn" class="btn-primary" type="submit">
-          Connect Workspace
+          Connect Server
         </button>
         <div id="status" class="status"></div>
       </form>
 
-      <div id="local-banner" class="local-banner" style="display: none">
-        <div class="local-info">
-          <span id="local-dot" class="dot"></span>
-          <div>
-            <div class="local-title">Local WeDoc Server Detected</div>
-            <div class="local-url">http://localhost:3000</div>
-          </div>
-        </div>
-        <button id="connect-local" class="btn-ghost" type="button">
-          Connect
-        </button>
-      </div>
-
       <div id="saved-section" class="saved" style="display: none">
-        <div class="saved-label">Recent Workspaces</div>
+        <div class="saved-label">Saved Servers</div>
         <div id="saved-list"></div>
       </div>
 
@@ -326,9 +291,6 @@
       const nameInput = document.getElementById("server-name");
       const connectBtn = document.getElementById("connect-btn");
       const statusEl = document.getElementById("status");
-      const localBanner = document.getElementById("local-banner");
-      const localDot = document.getElementById("local-dot");
-      const connectLocalBtn = document.getElementById("connect-local");
       const savedSection = document.getElementById("saved-section");
       const savedList = document.getElementById("saved-list");
       const footerEl = document.getElementById("footer");
@@ -340,7 +302,7 @@
 
       async function doConnect(url, name) {
         connectBtn.disabled = true;
-        setStatus("Checking server connection…");
+        setStatus("Checking server connection...");
         const res = await window.wedocDesktop.connectServer({ url, name });
         if (!res.ok) {
           setStatus(res.error || "Could not connect to server.", "error");
@@ -366,17 +328,23 @@
           meta.querySelector(".server-url").textContent = srv.url;
           meta.addEventListener("click", () => doConnect(srv.url, srv.name));
 
+          const openBtn = document.createElement("button");
+          openBtn.type = "button";
+          openBtn.className = "btn-secondary";
+          openBtn.textContent = "Connect";
+          openBtn.addEventListener("click", () => doConnect(srv.url, srv.name));
+
           const rm = document.createElement("button");
           rm.type = "button";
-          rm.className = "remove-btn";
-          rm.title = "Remove";
-          rm.textContent = "×";
+          rm.className = "btn-secondary";
+          rm.textContent = "Remove";
           rm.addEventListener("click", async () => {
             const updated = await window.wedocDesktop.removeServer(srv.url);
             renderSaved(updated.savedServers);
           });
 
           row.appendChild(meta);
+          row.appendChild(openBtn);
           row.appendChild(rm);
           savedList.appendChild(row);
         }
@@ -387,11 +355,7 @@
         doConnect(urlInput.value, nameInput.value);
       });
 
-      connectLocalBtn.addEventListener("click", () => {
-        doConnect("http://localhost:3000", "Local WeDoc");
-      });
-
-      document.getElementById("back-local").addEventListener("click", () => {
+      document.getElementById("open-local").addEventListener("click", () => {
         window.wedocDesktop.openLocalWorkspace();
       });
 
@@ -402,14 +366,6 @@
           urlInput.value = cfg.activeServer;
         }
         renderSaved(cfg.savedServers);
-
-        const localCheck = await window.wedocDesktop.testServer(
-          cfg.defaultLocalUrl || "http://localhost:3000",
-        );
-        if (localCheck.ok) {
-          localBanner.style.display = "flex";
-          localDot.classList.add("online");
-        }
       })();
     </script>
   </body>

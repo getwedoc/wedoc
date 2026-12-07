@@ -8,7 +8,10 @@ import {
   IconSettings,
   IconUserPlus,
   IconTemplate,
+  IconTopologyStar3,
+  IconFolderFilled,
 } from "@tabler/icons-react";
+import { getContrastText, useSpaceColor } from "@/features/space/space-color-store";
 import { Link, useLocation } from "react-router-dom";
 import classes from "./global-sidebar.module.css";
 import { useTranslation } from "react-i18next";
@@ -33,6 +36,46 @@ import { useHasFeature } from "@/ee/hooks/use-feature";
 import { Feature } from "@/ee/features";
 import { useUpgradeLabel } from "@/ee/hooks/use-upgrade-label";
 
+function SidebarFavoriteSpaceItem({
+  fav,
+  onClick,
+  t,
+}: {
+  fav: any;
+  onClick: () => void;
+  t: (k: string) => string;
+}) {
+  const [folderColor] = useSpaceColor(fav.space!.slug);
+  const fgColor = getContrastText(folderColor);
+  return (
+    <Link
+      className={`${classes.spaceItem} wedoc-folder-filled`}
+      to={getSpaceUrl(fav.space!.slug)}
+      onClick={onClick}
+      onMouseEnter={() => prefetchSpace(fav.space!.slug, fav.space!.id)}
+      style={{
+        backgroundColor: folderColor,
+        color: fgColor,
+        marginBottom: 4,
+      }}
+    >
+      <IconFolderFilled size={16} style={{ flexShrink: 0, color: fgColor }} />
+      <Text size="sm" fw={600} lineClamp={1} style={{ color: fgColor }}>
+        {fav.space!.name}
+      </Text>
+      {fav.space!.archivedAt && (
+        <Badge
+          size="xs"
+          variant="outline"
+          style={{ flexShrink: 0, color: fgColor, borderColor: fgColor }}
+        >
+          {t("Archived")}
+        </Badge>
+      )}
+    </Link>
+  );
+}
+
 export default function GlobalSidebar() {
   const { t } = useTranslation();
   const location = useLocation();
@@ -54,6 +97,11 @@ export default function GlobalSidebar() {
       icon: IconLayoutGrid,
       path: "/spaces",
       prefetch: () => prefetchSpacesPage(),
+    },
+    {
+      label: "Knowledge Graph",
+      icon: IconTopologyStar3,
+      path: "/graph",
     },
     {
       label: "Templates",
@@ -133,37 +181,12 @@ export default function GlobalSidebar() {
           ) : (
             <>
               {sortedFavoriteSpaces.slice(0, 10).map((fav) => (
-                <Link
+                <SidebarFavoriteSpaceItem
                   key={fav.id}
-                  className={classes.spaceItem}
-                  to={getSpaceUrl(fav.space!.slug)}
+                  fav={fav}
                   onClick={handleNavClick}
-                  onMouseEnter={() =>
-                    prefetchSpace(fav.space!.slug, fav.space!.id)
-                  }
-                >
-                  <CustomAvatar
-                    name={fav.space!.name}
-                    avatarUrl={fav.space!.logo}
-                    type={AvatarIconType.SPACE_ICON}
-                    color="initials"
-                    variant="filled"
-                    size={20}
-                  />
-                  <Text size="sm" fw={500} lineClamp={1}>
-                    {fav.space!.name}
-                  </Text>
-                  {fav.space!.archivedAt && (
-                    <Badge
-                      size="xs"
-                      variant="light"
-                      color="gray"
-                      style={{ flexShrink: 0 }}
-                    >
-                      {t("Archived")}
-                    </Badge>
-                  )}
-                </Link>
+                  t={t}
+                />
               ))}
               {sortedFavoriteSpaces.length > 10 && (
                 <Link

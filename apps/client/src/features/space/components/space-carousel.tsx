@@ -9,10 +9,45 @@ import { Link } from "react-router-dom";
 import classes from "./space-carousel.module.css";
 import { formatMemberCount } from "@/lib";
 import { useTranslation } from "react-i18next";
-import { IconArrowRight } from "@tabler/icons-react";
-import { CustomAvatar } from "@/components/ui/custom-avatar.tsx";
-import { AvatarIconType } from "@/features/attachments/types/attachment.types.ts";
+import { IconArrowRight, IconFolderFilled } from "@tabler/icons-react";
 import CardCarousel from "@/components/ui/card-carousel";
+import { getContrastText, useSpaceColor } from "@/features/space/space-color-store";
+
+function ColoredSpaceCard({ space, t }: { space: any; t: any }) {
+  const [fillColor] = useSpaceColor(space.slug);
+  const fgColor = getContrastText(fillColor);
+  return (
+    <Card
+      p="md"
+      radius="md"
+      component={Link}
+      to={getSpaceUrl(space.slug)}
+      onMouseEnter={() => prefetchSpace(space.slug, space.id)}
+      className={`${classes.card} wedoc-folder-card wedoc-folder-filled`}
+      style={{
+        backgroundColor: fillColor,
+        color: fgColor,
+        minHeight: 112,
+        display: "flex",
+        flexDirection: "column",
+        justifyContent: "space-between",
+      }}
+    >
+      <Group justify="space-between" align="center">
+        <IconFolderFilled size={24} style={{ color: fgColor }} />
+      </Group>
+
+      <div>
+        <Text fz="md" fw={700} mt="xs" className={classes.title} style={{ color: fgColor }}>
+          {space.name}
+        </Text>
+        <Text size="xs" fw={600} mt={4} style={{ color: fgColor, opacity: 0.82 }}>
+          {formatMemberCount(space.memberCount, t)}
+        </Text>
+      </div>
+    </Card>
+  );
+}
 
 function SpaceCardSkeleton() {
   return (
@@ -47,35 +82,7 @@ export default function SpaceCarousel() {
   }
 
   const cards = data?.items.map((space) => (
-    <Card
-      key={space.id}
-      p="xs"
-      radius="md"
-      component={Link}
-      to={getSpaceUrl(space.slug)}
-      onMouseEnter={() => prefetchSpace(space.slug, space.id)}
-      className={classes.card}
-      withBorder
-    >
-      <Card.Section className={classes.cardSection} h={40}></Card.Section>
-      <CustomAvatar
-        name={space.name}
-        avatarUrl={space.logo}
-        type={AvatarIconType.SPACE_ICON}
-        color="initials"
-        variant="filled"
-        size="md"
-        mt={rem(-20)}
-      />
-
-      <Text fz="md" fw={500} mt="xs" className={classes.title}>
-        {space.name}
-      </Text>
-
-      <Text c="dimmed" size="xs" fw={700} mt="md">
-        {formatMemberCount(space.memberCount, t)}
-      </Text>
-    </Card>
+    <ColoredSpaceCard key={space.id} space={space} t={t} />
   ));
 
   return (

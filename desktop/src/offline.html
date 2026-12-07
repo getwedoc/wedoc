@@ -6,29 +6,33 @@
     <title>WeDoc — Server Unreachable</title>
     <style>
       :root {
-        --bg: #f4f6fb;
-        --card: #ffffff;
-        --border: #e2e8f0;
-        --text: #0f172a;
-        --muted: #64748b;
-        --accent: #2563eb;
-        --accent-hover: #1d4ed8;
+        --bg: #ffffff;
+        --card: #f7f7f7;
+        --border: rgba(0, 0, 0, 0.11);
+        --text: #0a0a0a;
+        --muted: #52525b;
+        --accent: #0a0a0a;
+        --accent-fg: #ffffff;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
       }
       @media (prefers-color-scheme: dark) {
         :root {
-          --bg: #0f1117;
-          --card: #181b24;
-          --border: #2a2f3d;
-          --text: #f1f5f9;
-          --muted: #94a3b8;
-          --accent: #3b82f6;
-          --accent-hover: #2563eb;
+          --bg: #000000;
+          --card: #0a0a0a;
+          --border: rgba(255, 255, 255, 0.12);
+          --text: #fafafa;
+          --muted: #a1a1aa;
+          --accent: #ffffff;
+          --accent-fg: #000000;
         }
+      }
+      * {
+        box-sizing: border-box;
       }
       body {
         margin: 0;
         min-height: 100vh;
-        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
         background: var(--bg);
         color: var(--text);
         display: flex;
@@ -38,22 +42,24 @@
       }
       .card {
         width: 100%;
-        max-width: 440px;
+        max-width: 460px;
         background: var(--card);
         border: 1px solid var(--border);
         border-radius: 18px;
-        padding: 36px 32px;
+        padding: 34px 32px;
         text-align: center;
       }
       .logo {
         width: 58px;
         height: 58px;
         margin-bottom: 14px;
+        border-radius: 14px;
       }
       h1 {
         margin: 0;
         font-size: 20px;
         font-weight: 700;
+        letter-spacing: -0.02em;
       }
       p {
         margin: 10px 0 0;
@@ -73,30 +79,38 @@
         word-break: break-all;
       }
       .actions {
-        margin-top: 24px;
+        margin-top: 22px;
         display: flex;
+        flex-wrap: wrap;
         gap: 10px;
         justify-content: center;
       }
       button {
-        padding: 10px 18px;
+        padding: 10px 16px;
         border-radius: 10px;
-        font-size: 13.5px;
+        font-size: 13px;
         font-weight: 600;
         cursor: pointer;
+        transition: transform 0.14s var(--ease), opacity 0.14s var(--ease);
+      }
+      button:active {
+        transform: scale(0.97);
       }
       .primary {
-        border: none;
+        border: 1px solid var(--accent);
         background: var(--accent);
-        color: #fff;
+        color: var(--accent-fg);
       }
       .primary:hover {
-        background: var(--accent-hover);
+        opacity: 0.9;
       }
       .secondary {
         border: 1px solid var(--border);
         background: transparent;
         color: var(--text);
+      }
+      .secondary:hover {
+        background: var(--border);
       }
     </style>
   </head>
@@ -104,12 +118,12 @@
     <div class="card">
       <img class="logo" src="../assets/icon.png" alt="WeDoc" />
       <h1>Unable to reach WeDoc server</h1>
-      <p id="reason">Check your internet connection or verify that your WeDoc server is running.</p>
+      <p id="reason">Check your network connection or verify that the target WeDoc server is running.</p>
       <div id="url" class="url-pill"></div>
       <div class="actions">
         <button id="retry" class="primary" type="button">Retry Connection</button>
         <button id="switch" class="secondary" type="button">Switch Server</button>
-        <button id="go-local" class="secondary" type="button">Local Mode</button>
+        <button id="go-local" class="secondary" type="button">Use Built-In Local WeDoc</button>
       </div>
     </div>
     <script>
@@ -124,7 +138,7 @@
         window.wedocDesktop.retryConnection();
       });
       document.getElementById("switch").addEventListener("click", () => {
-        window.wedocDesktop.openServerPicker();
+        window.wedocDesktop.switchServer();
       });
       document.getElementById("go-local").addEventListener("click", () => {
         window.wedocDesktop.openLocalWorkspace();

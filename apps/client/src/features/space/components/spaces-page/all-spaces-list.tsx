@@ -11,7 +11,8 @@ import {
   Tooltip,
   VisuallyHidden,
 } from "@mantine/core";
-import { IconDots, IconSettings, IconEye, IconEyeOff } from "@tabler/icons-react";
+import { IconDots, IconSettings, IconEye, IconEyeOff, IconFolderFilled } from "@tabler/icons-react";
+import { getContrastText, useSpaceColor } from "@/features/space/space-color-store";
 import StarButton from "@/features/favorite/components/star-button";
 import {
   useWatchedSpaceIds,
@@ -89,6 +90,31 @@ interface AllSpacesListProps {
   onPrev: () => void;
 }
 
+function ColoredSpaceBadge({ space }: { space: any }) {
+  const [folderColor] = useSpaceColor(space.slug);
+  const fgColor = getContrastText(folderColor);
+  return (
+    <Box
+      className="wedoc-folder-filled"
+      style={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: 8,
+        padding: "6px 12px",
+        borderRadius: 10,
+        backgroundColor: folderColor,
+        color: fgColor,
+        maxWidth: 320,
+      }}
+    >
+      <IconFolderFilled size={16} style={{ flexShrink: 0, color: fgColor }} />
+      <AutoTooltipText fz="sm" fw={600} lineClamp={1} style={{ color: fgColor }}>
+        {space.name}
+      </AutoTooltipText>
+    </Box>
+  );
+}
+
 export default function AllSpacesList({
   spaces,
   status,
@@ -159,19 +185,9 @@ export default function AllSpacesList({
                         style={{ minWidth: 0 }}
                         onMouseEnter={() => prefetchSpace(space.slug, space.id)}
                       >
-                        <CustomAvatar
-                          name={space.name}
-                          avatarUrl={space.logo}
-                          type={AvatarIconType.SPACE_ICON}
-                          color="initials"
-                          variant="filled"
-                          size="md"
-                        />
+                        <ColoredSpaceBadge space={space} />
                         <div style={{ minWidth: 0, overflow: "hidden", maxWidth: 350 }}>
                           <Group gap="xs" wrap="nowrap">
-                            <AutoTooltipText fz="sm" fw={500} lineClamp={1}>
-                              {space.name}
-                            </AutoTooltipText>
                             {space.archivedAt && (
                               <Badge
                                 variant="light"

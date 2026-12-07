@@ -1,7 +1,7 @@
 {
   "name": "wedoc-desktop",
-  "version": "2.5.0",
-  "description": "WeDoc Desktop — Offline-First Wiki, Knowledge Graph, Local AI + MCP & LAN Wi-Fi Collaboration",
+  "version": "2.6.0",
+  "description": "WeDoc Desktop — Unified Offline & LAN Collaborative Knowledge Base, Knowledge Graph & Local AI + MCP",
   "main": "src/main.js",
   "author": "WeDoc",
   "license": "AGPL-3.0-only",
@@ -24,6 +24,7 @@
       "buildResources": "build",
       "output": "dist"
     },
+    "afterPack": "scripts/after-pack.js",
     "publish": {
       "provider": "github",
       "owner": "getwedoc",
@@ -32,10 +33,23 @@
     "files": [
       "src/**/*",
       "assets/**/*",
-      "node_modules/qrcode/**/*",
-      "node_modules/dijkstrajs/**/*",
-      "node_modules/pngjs/**/*",
       "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime",
+        "to": "runtime",
+        "filter": [
+          "**/*"
+        ]
+      },
+      {
+        "from": "runtime-bins/darwin-${arch}",
+        "to": "runtime-bins",
+        "filter": [
+          "**/*"
+        ]
+      }
     ],
     "mac": {
       "category": "public.app-category.productivity",

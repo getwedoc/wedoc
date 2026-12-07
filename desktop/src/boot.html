@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Starting WeDoc</title>
+    <style>
+      :root {
+        --bg: #ffffff;
+        --card: #f7f7f7;
+        --border: rgba(0, 0, 0, 0.1);
+        --text: #0a0a0a;
+        --muted: #52525b;
+        --accent: #0a0a0a;
+        --accent-fg: #ffffff;
+        --ease: cubic-bezier(0.22, 1, 0.36, 1);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #000000;
+          --card: #0a0a0a;
+          --border: rgba(255, 255, 255, 0.12);
+          --text: #fafafa;
+          --muted: #a1a1aa;
+          --accent: #ffffff;
+          --accent-fg: #000000;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", sans-serif;
+        background: var(--bg);
+        color: var(--text);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        padding: 32px;
+        -webkit-font-smoothing: antialiased;
+        user-select: none;
+      }
+      .shell {
+        width: 100%;
+        max-width: 420px;
+        background: var(--card);
+        border: 1px solid var(--border);
+        border-radius: 18px;
+        padding: 36px 32px 30px;
+        text-align: center;
+        animation: rise 0.4s var(--ease);
+      }
+      @keyframes rise {
+        from {
+          opacity: 0;
+          transform: translateY(8px) scale(0.985);
+        }
+        to {
+          opacity: 1;
+          transform: translateY(0) scale(1);
+        }
+      }
+      .logo {
+        width: 72px;
+        height: 72px;
+        margin: 0 auto 16px;
+        display: block;
+        border-radius: 16px;
+      }
+      h1 {
+        margin: 0;
+        font-size: 21px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .status {
+        margin: 10px 0 0;
+        font-size: 13.5px;
+        color: var(--muted);
+        min-height: 20px;
+      }
+      .bar-track {
+        margin: 22px auto 0;
+        width: 100%;
+        height: 4px;
+        border-radius: 999px;
+        background: var(--border);
+        overflow: hidden;
+      }
+      .bar-fill {
+        height: 100%;
+        width: 30%;
+        background: var(--accent);
+        border-radius: 999px;
+        transition: width 0.35s var(--ease);
+      }
+      .error-box {
+        display: none;
+        margin-top: 18px;
+        padding: 12px 14px;
+        border-radius: 10px;
+        border: 1px solid var(--border);
+        text-align: left;
+        font-size: 12.5px;
+        line-height: 1.5;
+        color: var(--text);
+        white-space: pre-wrap;
+        word-break: break-word;
+      }
+      .actions {
+        margin-top: 22px;
+        display: flex;
+        gap: 10px;
+        justify-content: center;
+      }
+      button {
+        padding: 9px 15px;
+        border-radius: 10px;
+        font-size: 13px;
+        font-weight: 600;
+        cursor: pointer;
+        border: 1px solid var(--border);
+        background: transparent;
+        color: var(--text);
+        transition: transform 0.14s var(--ease), opacity 0.14s var(--ease), background 0.14s var(--ease);
+      }
+      button:hover {
+        background: var(--border);
+      }
+      button:active {
+        transform: scale(0.97);
+      }
+      button.primary {
+        background: var(--accent);
+        color: var(--accent-fg);
+        border-color: var(--accent);
+      }
+      button.primary:hover {
+        opacity: 0.9;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <img class="logo" src="../assets/icon.png" alt="WeDoc" />
+      <h1>WeDoc</h1>
+      <p id="status" class="status">Starting local WeDoc workspace...</p>
+      <div class="bar-track">
+        <div id="bar" class="bar-fill"></div>
+      </div>
+      <div id="error-box" class="error-box"></div>
+      <div class="actions">
+        <button id="retry-btn" class="primary" type="button" style="display: none">
+          Retry Startup
+        </button>
+        <button id="switch-btn" type="button">
+          Connect Remote Server
+        </button>
+      </div>
+    </div>
+    <script>
+      const statusEl = document.getElementById("status");
+      const barEl = document.getElementById("bar");
+      const errEl = document.getElementById("error-box");
+      const retryBtn = document.getElementById("retry-btn");
+      const switchBtn = document.getElementById("switch-btn");
+
+      if (window.wedocDesktop && window.wedocDesktop.onBootStatus) {
+        window.wedocDesktop.onBootStatus((payload) => {
+          if (payload.message) statusEl.textContent = payload.message;
+          if (typeof payload.progress === "number") {
+            barEl.style.width = `${Math.max(8, Math.min(100, payload.progress))}%`;
+          }
+          if (payload.error) {
+            errEl.textContent = payload.error;
+            errEl.style.display = "block";
+            retryBtn.style.display = "inline-block";
+          } else {
+            errEl.style.display = "none";
+            retryBtn.style.display = "none";
+          }
+        });
+      }
+
+      retryBtn.addEventListener("click", () => {
+        window.wedocDesktop.openLocalWorkspace();
+      });
+
+      switchBtn.addEventListener("click", () => {
+        window.wedocDesktop.switchServer();
+      });
+    </script>
+  </body>
+</html>

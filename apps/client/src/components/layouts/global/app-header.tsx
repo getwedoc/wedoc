@@ -2,16 +2,24 @@ import {
   ActionIcon,
   Badge,
   Box,
+  Button,
   Group,
   Tooltip,
   UnstyledButton,
   useComputedColorScheme,
 } from "@mantine/core";
 import classes from "./app-header.module.css";
-import React from "react";
+import React, { useEffect, useState } from "react";
 import TopMenu from "@/components/layouts/global/top-menu.tsx";
-import { Link, useLocation } from "react-router-dom";
-import { IconSparkles } from "@tabler/icons-react";
+import { Link, useLocation, useNavigate } from "react-router-dom";
+import {
+  IconServer,
+  IconSparkles,
+  IconTopologyStar3,
+  IconWifi,
+} from "@tabler/icons-react";
+import { WedocAiDrawer } from "@/features/wedoc/wedoc-ai-drawer.tsx";
+import { WedocLanModal } from "@/features/wedoc/wedoc-lan-modal.tsx";
 import useToggleAside from "@/hooks/use-toggle-aside.tsx";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { useAtom } from "jotai";
@@ -57,9 +65,30 @@ export function AppHeader() {
   const toggleDesktop = useToggleSidebar(desktopSidebarAtom);
   const { isTrial, trialDaysLeft } = useTrial();
   const location = useLocation();
+  const navigate = useNavigate();
   const toggleAside = useToggleAside();
   const [workspace] = useAtom(workspaceAtom);
   const aiChatEnabled = workspace?.settings?.ai?.chat === true;
+  const [aiDrawerOpened, setAiDrawerOpened] = useState(false);
+  const [lanModalOpened, setLanModalOpened] = useState(false);
+
+  const isDesktop =
+    typeof window !== "undefined" &&
+    Boolean((window as any).wedocDesktop?.switchServer);
+
+  useEffect(() => {
+    const onOpenGraph = () => navigate("/graph");
+    const onOpenLan = () => setLanModalOpened(true);
+    const onOpenAi = () => setAiDrawerOpened(true);
+    window.addEventListener("wedoc:open-graph", onOpenGraph);
+    window.addEventListener("wedoc:open-lan-share", onOpenLan);
+    window.addEventListener("wedoc:open-ai-drawer", onOpenAi);
+    return () => {
+      window.removeEventListener("wedoc:open-graph", onOpenGraph);
+      window.removeEventListener("wedoc:open-lan-share", onOpenLan);
+      window.removeEventListener("wedoc:open-ai-drawer", onOpenAi);
+    };
+  }, [navigate]);
 
   const isPageRoute = location.pathname.includes("/p/");
 
@@ -126,7 +155,46 @@ export function AppHeader() {
           </Group>
         </div>
 
-        <Group px={"xl"} wrap="nowrap">
+        <Group px={"sm"} gap="xs" wrap="nowrap">
+          <Button
+            component={Link}
+            to="/graph"
+            size="compact-sm"
+            variant={location.pathname === "/graph" ? "filled" : "default"}
+            leftSection={<IconTopologyStar3 size={15} stroke={1.9} />}
+            visibleFrom="md"
+          >
+            Knowledge Graph
+          </Button>
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconWifi size={15} stroke={1.9} />}
+            onClick={() => setLanModalOpened(true)}
+            visibleFrom="md"
+          >
+            Wi-Fi Share
+          </Button>
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconSparkles size={15} stroke={1.9} />}
+            onClick={() => setAiDrawerOpened(true)}
+            visibleFrom="sm"
+          >
+            AI &amp; MCP
+          </Button>
+          {isDesktop && (
+            <Button
+              size="compact-sm"
+              variant="default"
+              leftSection={<IconServer size={15} stroke={1.9} />}
+              onClick={() => (window as any).wedocDesktop?.switchServer()}
+              visibleFrom="lg"
+            >
+              Servers
+            </Button>
+          )}
           {aiChatEnabled && (
             <>
               <UnstyledButton
@@ -187,6 +255,14 @@ export function AppHeader() {
           <TopMenu />
         </Group>
       </Group>
+      <WedocAiDrawer
+        opened={aiDrawerOpened}
+        onClose={() => setAiDrawerOpened(false)}
+      />
+      <WedocLanModal
+        opened={lanModalOpened}
+        onClose={() => setLanModalOpened(false)}
+      />
     </>
   );
 }

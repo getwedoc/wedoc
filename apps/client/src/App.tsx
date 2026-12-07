@@ -102,6 +102,9 @@ const Integrations = lazyWithPrefetch(
 const Connections = lazyWithPrefetch(
   () => import("@/features/integration/pages/connections.tsx"),
 );
+const KnowledgeGraphPage = lazyWithPrefetch(
+  () => import("@/features/wedoc/knowledge-graph-page.tsx"),
+);
 
 export default function App() {
   const { t } = useTranslation();
@@ -193,6 +196,7 @@ export default function App() {
 
         <Route element={<Layout />}>
           <Route path={"/home"} element={<Home />} />
+          <Route path={"/graph"} element={<KnowledgeGraphPage />} />
           <Route path={"/ai"} element={<AiChat />} />
           <Route path={"/ai/chat/:chatId"} element={<AiChat />} />
           <Route path={"/spaces"} element={<SpacesPage />} />

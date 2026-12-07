@@ -63,20 +63,18 @@ export class StaticModule implements OnModuleInit {
 
       const windowScriptContent = `<script>window.CONFIG=${JSON.stringify(configString)};</script>`;
 
-      if (!fs.existsSync(indexTemplateFilePath)) {
-        fs.copyFileSync(indexFilePath, indexTemplateFilePath);
-      }
-
-      const html = fs.readFileSync(indexTemplateFilePath, 'utf8');
+      const sourceHtmlPath = fs.existsSync(indexTemplateFilePath)
+        ? indexTemplateFilePath
+        : indexFilePath;
+      const html = fs.readFileSync(sourceHtmlPath, 'utf8');
       const transformedHtml = html.replace(windowVar, windowScriptContent);
-
-      fs.writeFileSync(indexFilePath, transformedHtml);
 
       const RENDER_PATH = '*';
 
       await app.register(fastifyStatic, {
         root: clientDistPath,
         wildcard: false,
+        index: false,
         setHeaders: (reply: any, pathName: string) => {
           // Vite content-hashes everything under /assets, so they can be cached forever
           if (/[\\/]assets[\\/]/.test(pathName)) {
@@ -94,11 +92,10 @@ export class StaticModule implements OnModuleInit {
           return res.code(404).header('Cache-Control', 'no-store').send();
         }
 
-        const stream = fs.createReadStream(indexFilePath);
         res
           .header('Cache-Control', 'no-cache, no-store, must-revalidate')
-          .type('text/html')
-          .send(stream);
+          .type('text/html; charset=utf-8')
+          .send(transformedHtml);
       });
     }
   }

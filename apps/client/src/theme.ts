@@ -17,17 +17,30 @@ sharedPortalNode.setAttribute("data-portal", "true");
 sharedPortalNode.setAttribute("data-mantine-shared-portal-node", "true");
 document.body.appendChild(sharedPortalNode);
 
+const dark: MantineColorsTuple = [
+  "#f5f5f5",
+  "#d4d4d4",
+  "#a3a3a3",
+  "#737373",
+  "#404040",
+  "#262626",
+  "#141414",
+  "#0a0a0a",
+  "#050505",
+  "#000000",
+];
+
 const blue: MantineColorsTuple = [
-  "#e7f3ff",
-  "#d0e4ff",
-  "#a1c6fa",
-  "#6ea6f6",
-  "#458bf2",
-  "#2b7af1",
-  "#0b60d8",
-  "#1b72f2",
-  "#0056c1",
-  "#004aac",
+  "#f5f5f5",
+  "#e5e5e5",
+  "#d4d4d4",
+  "#a3a3a3",
+  "#737373",
+  "#525252",
+  "#262626",
+  "#171717",
+  "#0a0a0a",
+  "#000000",
 ];
 
 const red: MantineColorsTuple = [
@@ -45,10 +58,11 @@ const red: MantineColorsTuple = [
 
 export const theme = createTheme({
   colors: {
+    dark,
     blue,
     red,
   },
-  defaultRadius: 'sm',
+  defaultRadius: "md",
   components: {
     Portal: Portal.extend({
       defaultProps: { target: sharedPortalNode },
