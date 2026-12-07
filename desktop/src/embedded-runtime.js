@@ -105,9 +105,17 @@ function isPidAlive(pid) {
 
 class EmbeddedWedocRuntime {
   constructor(options = {}) {
-    this.userDataDir =
+    this.appSupportDir =
+      options.appSupportDir ||
       options.userDataDir ||
       path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+    this.workspaceDir =
+      options.workspaceDir ||
+      options.userDataDir ||
+      path.join(os.homedir(), "Documents", "WeDoc");
+    this.dataRootDir = options.userDataDir
+      ? options.userDataDir
+      : path.join(this.workspaceDir, ".wedoc-data");
     this.resourcesPath = options.resourcesPath || process.resourcesPath || "";
     this.isPackaged = Boolean(options.isPackaged);
     this.preferredHttpPort = options.httpPort || 4747;
@@ -121,7 +129,17 @@ class EmbeddedWedocRuntime {
     this.startingPromise = null;
     this.httpUrl = null;
     this.databaseUrl = null;
+    this.authToken = null;
+    this.mirrorTimer = null;
+    this.mirrorCache = new Map();
     this.recentLogs = [];
+  }
+
+  setWorkspaceDir(nextDir) {
+    if (!nextDir) return;
+    this.workspaceDir = nextDir;
+    this.dataRootDir = path.join(nextDir, ".wedoc-data");
+    this.mirrorCache.clear();
   }
 
   _pushLog(tag, chunk) {
@@ -209,8 +227,9 @@ class EmbeddedWedocRuntime {
   }
 
   loadOrCreateRuntimeConfig() {
-    fs.mkdirSync(this.userDataDir, { recursive: true });
-    const cfgPath = path.join(this.userDataDir, "wedoc-runtime.json");
+    fs.mkdirSync(this.dataRootDir, { recursive: true });
+    fs.mkdirSync(this.appSupportDir, { recursive: true });
+    const cfgPath = path.join(this.dataRootDir, "wedoc-runtime.json");
     let cfg = {};
     try {
       if (fs.existsSync(cfgPath)) {
@@ -220,14 +239,21 @@ class EmbeddedWedocRuntime {
     if (!cfg.appSecret || cfg.appSecret.length < 32) {
       cfg.appSecret = crypto.randomBytes(32).toString("hex");
     }
+    if (!cfg.localEmail) {
+      cfg.localEmail = "local@wedoc.app";
+    }
+    if (!cfg.localPassword || cfg.localPassword.length < 16) {
+      cfg.localPassword = `Wd!${crypto.randomBytes(12).toString("hex")}9`;
+    }
     return { cfgPath, cfg };
   }
 
   installMcpBridgeScript() {
     try {
       const src = path.join(__dirname, "mcp-server.js");
-      const dest = path.join(this.userDataDir, "mcp-server.js");
+      const dest = path.join(this.appSupportDir, "mcp-server.js");
       if (fs.existsSync(src)) {
+        fs.mkdirSync(this.appSupportDir, { recursive: true });
         fs.copyFileSync(src, dest);
         fs.chmodSync(dest, 0o755);
       }
@@ -258,11 +284,12 @@ class EmbeddedWedocRuntime {
     const paths = this.resolveRuntimePaths();
     const { cfgPath, cfg } = this.loadOrCreateRuntimeConfig();
 
-    const pgDataDir = path.join(this.userDataDir, "pgdata");
-    const redisDataDir = path.join(this.userDataDir, "redisdata");
-    const storageDir = path.join(this.userDataDir, "storage");
+    const pgDataDir = path.join(this.dataRootDir, "pgdata");
+    const redisDataDir = path.join(this.dataRootDir, "redisdata");
+    const storageDir = path.join(this.dataRootDir, "storage");
     const pgSocketDir = path.join(os.tmpdir(), "wedoc-pg-sock");
 
+    fs.mkdirSync(this.workspaceDir, { recursive: true });
     fs.mkdirSync(pgDataDir, { recursive: true });
     fs.mkdirSync(redisDataDir, { recursive: true });
     fs.mkdirSync(storageDir, { recursive: true });
@@ -406,9 +433,10 @@ class EmbeddedWedocRuntime {
     const redisUrl = `redis://127.0.0.1:${redisPort}`;
     const httpUrl = `http://localhost:${httpPort}`;
 
-    // Persist runtime info so external MCP tools can discover the running local WeDoc DB/URL
+    // Persist runtime info in both workspace .wedoc-data and Application Support (so MCP always finds active DB)
     const nextCfg = {
       ...cfg,
+      workspaceDir: this.workspaceDir,
       httpPort,
       httpUrl,
       pgPort,
@@ -419,6 +447,10 @@ class EmbeddedWedocRuntime {
       updatedAt: new Date().toISOString(),
     };
     fs.writeFileSync(cfgPath, JSON.stringify(nextCfg, null, 2));
+    const appSupportCfgPath = path.join(this.appSupportDir, "wedoc-runtime.json");
+    if (appSupportCfgPath !== cfgPath) {
+      fs.writeFileSync(appSupportCfgPath, JSON.stringify(nextCfg, null, 2));
+    }
 
     const serverEnv = {
       ...process.env,
@@ -457,10 +489,15 @@ class EmbeddedWedocRuntime {
         : this.getLogsText(),
     );
 
+    onProgress({ progress: 92, message: "Opening your local WeDoc workspace..." });
+    const authToken = await this._ensureLocalAuthToken(httpPort, nextCfg).catch(() => null);
+
     onProgress({ progress: 100, message: "WeDoc is ready." });
     this.running = true;
     this.httpUrl = httpUrl;
     this.databaseUrl = databaseUrl;
+    this.authToken = authToken;
+    this._startMarkdownMirrorLoop(paths.serverDir, databaseUrl);
 
     return {
       url: httpUrl,
@@ -468,7 +505,140 @@ class EmbeddedWedocRuntime {
       databaseUrl,
       pgPort,
       redisPort,
+      authToken,
+      workspaceDir: this.workspaceDir,
     };
+  }
+
+  _sanitizeName(name, fallback) {
+    const clean = String(name || "")
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 80);
+    return clean || fallback;
+  }
+
+  async syncMarkdownMirrors(serverDir, databaseUrl) {
+    if (!this.workspaceDir || !databaseUrl) return;
+    try {
+      const { createRequire } = require("module");
+      const serverRequire = createRequire(path.join(serverDir, "package.json"));
+      const postgresClient = serverRequire("postgres");
+      const sql = postgresClient(databaseUrl, { max: 1, connect_timeout: 5, onnotice: () => {} });
+      try {
+        const rows = await sql`
+          SELECT p.id, p.title, p.slug_id, p.text_content, p.updated_at, s.name AS space_name
+          FROM pages p
+          JOIN spaces s ON s.id = p.space_id
+          WHERE p.deleted_at IS NULL AND s.deleted_at IS NULL
+          ORDER BY s.name ASC, p.updated_at DESC
+          LIMIT 500
+        `;
+        const pagesRoot = path.join(this.workspaceDir, "Pages");
+        fs.mkdirSync(pagesRoot, { recursive: true });
+        for (const r of rows) {
+          const spaceFolder = this._sanitizeName(r.space_name, "General");
+          const pageFile = `${this._sanitizeName(r.title, "Untitled")}-${r.slug_id}.md`;
+          const targetDir = path.join(pagesRoot, spaceFolder);
+          const targetFile = path.join(targetDir, pageFile);
+          const content = `# ${r.title || "Untitled"}\n\n${r.text_content || ""}\n`;
+          if (this.mirrorCache.get(targetFile) === content) continue;
+          fs.mkdirSync(targetDir, { recursive: true });
+          fs.writeFileSync(targetFile, content, "utf8");
+          this.mirrorCache.set(targetFile, content);
+        }
+      } finally {
+        await sql.end({ timeout: 2 }).catch(() => {});
+      }
+    } catch {}
+  }
+
+  _startMarkdownMirrorLoop(serverDir, databaseUrl) {
+    if (this.mirrorTimer) clearInterval(this.mirrorTimer);
+    this._lastServerDir = serverDir;
+    this.syncMarkdownMirrors(serverDir, databaseUrl);
+    this.mirrorTimer = setInterval(() => {
+      if (this.running) {
+        this.syncMarkdownMirrors(serverDir, databaseUrl);
+      }
+    }, 15000);
+    this.mirrorTimer.unref?.();
+  }
+
+  _postJson(port, urlPath, payload) {
+    return new Promise((resolve, reject) => {
+      const body = JSON.stringify(payload);
+      const req = http.request(
+        {
+          hostname: "127.0.0.1",
+          port,
+          path: urlPath,
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Content-Length": Buffer.byteLength(body),
+          },
+          timeout: 8000,
+        },
+        (res) => {
+          let raw = "";
+          res.on("data", (c) => (raw += c.toString()));
+          res.on("end", () =>
+            resolve({ status: res.statusCode || 0, headers: res.headers, body: raw }),
+          );
+        },
+      );
+      req.on("timeout", () => {
+        req.destroy(new Error("HTTP request timed out"));
+      });
+      req.on("error", reject);
+      req.write(body);
+      req.end();
+    });
+  }
+
+  _extractAuthToken(headers) {
+    const cookies = headers?.["set-cookie"] || [];
+    for (const c of cookies) {
+      const match = String(c).match(/(?:^|;\s*)authToken=([^;]+)/);
+      if (match) return match[1];
+    }
+    return null;
+  }
+
+  async _ensureLocalAuthToken(port, cfg) {
+    const rawUser = (() => {
+      try {
+        return os.userInfo().username || "Local User";
+      } catch {
+        return "Local User";
+      }
+    })();
+    const displayName = rawUser.charAt(0).toUpperCase() + rawUser.slice(1);
+
+    // 1. Try initial workspace setup (succeeds automatically on first launch)
+    const setupRes = await this._postJson(port, "/api/auth/setup", {
+      workspaceName: "My WeDoc",
+      name: displayName,
+      email: cfg.localEmail,
+      password: cfg.localPassword,
+    });
+    if (setupRes.status >= 200 && setupRes.status < 300) {
+      const tok = this._extractAuthToken(setupRes.headers);
+      if (tok) return tok;
+    }
+
+    // 2. Existing local workspace: auto-login with stored local desktop credentials
+    const loginRes = await this._postJson(port, "/api/auth/login", {
+      email: cfg.localEmail,
+      password: cfg.localPassword,
+    });
+    if (loginRes.status >= 200 && loginRes.status < 300) {
+      return this._extractAuthToken(loginRes.headers);
+    }
+
+    return null;
   }
 
   async _terminateProc(proc, signal = "SIGTERM", timeoutMs = 4500) {
@@ -500,6 +670,13 @@ class EmbeddedWedocRuntime {
   }
 
   async stop() {
+    if (this.mirrorTimer) {
+      clearInterval(this.mirrorTimer);
+      this.mirrorTimer = null;
+    }
+    if (this.running && this._lastServerDir && this.databaseUrl) {
+      await this.syncMarkdownMirrors(this._lastServerDir, this.databaseUrl).catch(() => {});
+    }
     this.running = false;
     await this._terminateProc(this.serverProc, "SIGTERM", 5000);
     this.serverProc = null;

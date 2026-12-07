@@ -105,6 +105,12 @@ const Connections = lazyWithPrefetch(
 const KnowledgeGraphPage = lazyWithPrefetch(
   () => import("@/features/wedoc/knowledge-graph-page.tsx"),
 );
+const WedocAiSettingsPage = lazyWithPrefetch(
+  () => import("@/features/wedoc/wedoc-ai-settings-page.tsx"),
+);
+const WedocDeveloperSettingsPage = lazyWithPrefetch(
+  () => import("@/features/wedoc/wedoc-developer-settings-page.tsx"),
+);
 
 export default function App() {
   const { t } = useTranslation();
@@ -237,8 +243,9 @@ export default function App() {
             <Route path={"spaces"} element={<Spaces />} />
             <Route path={"sharing"} element={<Shares />} />
             <Route path={"security"} element={<Security />} />
-            <Route path={"ai"} element={<AiSettings />} />
-            <Route path={"ai/mcp"} element={<AiSettings />} />
+            <Route path={"ai"} element={<WedocAiSettingsPage />} />
+            <Route path={"ai/mcp"} element={<WedocAiSettingsPage />} />
+            <Route path={"developer"} element={<WedocDeveloperSettingsPage />} />
             <Route path={"audit"} element={<AuditLogs />} />
             <Route path={"audit/siem"} element={<AuditLogs />} />
             <Route

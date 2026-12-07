@@ -3,6 +3,7 @@ const {
   BrowserWindow,
   Menu,
   Tray,
+  dialog,
   ipcMain,
   nativeImage,
   shell,
@@ -10,10 +11,12 @@ const {
 const fs = require("fs");
 const http = require("http");
 const https = require("https");
+const os = require("os");
 const path = require("path");
 const { EmbeddedWedocRuntime } = require("./embedded-runtime");
 
 const CONFIG_PATH = path.join(app.getPath("userData"), "config.json");
+const DEFAULT_WORKSPACE_DIR = path.join(os.homedir(), "Documents", "WeDoc");
 const APP_VERSION = app.getVersion();
 
 let mainWindow = null;
@@ -21,8 +24,19 @@ let tray = null;
 let isQuitting = false;
 let lastTargetUrl = null;
 
+function readInitialWorkspaceDir() {
+  try {
+    if (fs.existsSync(CONFIG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
+      if (parsed.workspaceDir) return parsed.workspaceDir;
+    }
+  } catch {}
+  return DEFAULT_WORKSPACE_DIR;
+}
+
 const runtime = new EmbeddedWedocRuntime({
-  userDataDir: app.getPath("userData"),
+  appSupportDir: app.getPath("userData"),
+  workspaceDir: readInitialWorkspaceDir(),
   resourcesPath: process.resourcesPath,
   isPackaged: app.isPackaged,
 });
@@ -31,17 +45,35 @@ function readConfig() {
   try {
     if (fs.existsSync(CONFIG_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"));
-      return {
-        mode: parsed.mode === "remote" ? "remote" : "local",
-        activeServer: parsed.activeServer || null,
+      // Upgrade legacy v1.x configs that pointed at localhost:3000 Docker to built-in local mode
+      const isLegacyLocalDocker =
+        !parsed.configVersion &&
+        parsed.activeServer &&
+        /^http:\/\/(localhost|127\.0\.0\.1):3000\/?$/i.test(parsed.activeServer);
+      const mode = isLegacyLocalDocker
+        ? "local"
+        : parsed.mode === "remote"
+          ? "remote"
+          : "local";
+      const cfg = {
+        configVersion: 2,
+        mode,
+        activeServer: isLegacyLocalDocker ? null : parsed.activeServer || null,
+        workspaceDir: parsed.workspaceDir || DEFAULT_WORKSPACE_DIR,
         savedServers: Array.isArray(parsed.savedServers) ? parsed.savedServers : [],
         windowBounds: parsed.windowBounds || null,
       };
+      if (isLegacyLocalDocker) {
+        writeConfig(cfg);
+      }
+      return cfg;
     }
   } catch {}
   return {
+    configVersion: 2,
     mode: "local",
     activeServer: null,
+    workspaceDir: DEFAULT_WORKSPACE_DIR,
     savedServers: [],
     windowBounds: null,
   };
@@ -119,7 +151,19 @@ async function openBuiltInLocalWorkspace() {
 
   if (runtime.running && runtime.httpUrl) {
     lastTargetUrl = runtime.httpUrl;
-    await mainWindow.loadURL(runtime.httpUrl);
+    if (runtime.authToken) {
+      await mainWindow.webContents.session.cookies
+        .set({
+          url: runtime.httpUrl,
+          name: "authToken",
+          value: runtime.authToken,
+          path: "/",
+          httpOnly: true,
+          sameSite: "lax",
+        })
+        .catch(() => {});
+    }
+    await mainWindow.loadURL(`${runtime.httpUrl}/home`);
     return;
   }
 
@@ -130,7 +174,19 @@ async function openBuiltInLocalWorkspace() {
     const info = await runtime.start((status) => sendBootStatus(status));
     lastTargetUrl = info.url;
     if (mainWindow && !mainWindow.isDestroyed()) {
-      await mainWindow.loadURL(info.url);
+      if (info.authToken) {
+        await mainWindow.webContents.session.cookies
+          .set({
+            url: info.url,
+            name: "authToken",
+            value: info.authToken,
+            path: "/",
+            httpOnly: true,
+            sameSite: "lax",
+          })
+          .catch(() => {});
+      }
+      await mainWindow.loadURL(info.authToken ? `${info.url}/home` : info.url);
     }
   } catch (err) {
     sendBootStatus({
@@ -155,6 +211,60 @@ async function openRemoteServer(url) {
       search: qs.toString(),
     });
   }
+}
+
+async function chooseWorkspaceFolderFlow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  const cfg = readConfig();
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Choose Local WeDoc Workspace Folder",
+    defaultPath: cfg.workspaceDir || DEFAULT_WORKSPACE_DIR,
+    properties: ["openDirectory", "createDirectory"],
+    buttonLabel: "Use This Folder",
+  });
+  if (result.canceled || !result.filePaths?.[0]) {
+    return { ok: false, canceled: true };
+  }
+  const chosenDir = result.filePaths[0];
+  if (chosenDir === cfg.workspaceDir) {
+    return { ok: true, workspaceDir: chosenDir };
+  }
+
+  const prevDataDir = path.join(cfg.workspaceDir || DEFAULT_WORKSPACE_DIR, ".wedoc-data");
+  const nextDataDir = path.join(chosenDir, ".wedoc-data");
+
+  let shouldCopyExisting = false;
+  if (fs.existsSync(path.join(prevDataDir, "pgdata")) && !fs.existsSync(path.join(nextDataDir, "pgdata"))) {
+    const choice = await dialog.showMessageBox(mainWindow, {
+      type: "question",
+      buttons: ["Copy Current Workspace Here", "Start Fresh Workspace", "Cancel"],
+      defaultId: 0,
+      cancelId: 2,
+      title: "Switch Local Workspace Folder",
+      message: `Switch local WeDoc storage to:\n${chosenDir}`,
+      detail: "Choose whether to copy your existing local pages into this folder or open it as a fresh workspace.",
+    });
+    if (choice.response === 2) return { ok: false, canceled: true };
+    shouldCopyExisting = choice.response === 0;
+  }
+
+  await mainWindow.loadFile(path.join(__dirname, "boot.html"));
+  sendBootStatus({ progress: 15, message: "Stopping current workspace cleanly..." });
+  await runtime.stop().catch(() => {});
+
+  if (shouldCopyExisting && fs.existsSync(prevDataDir)) {
+    sendBootStatus({ progress: 35, message: "Copying workspace files to chosen folder..." });
+    fs.mkdirSync(chosenDir, { recursive: true });
+    fs.cpSync(prevDataDir, nextDataDir, { recursive: true });
+  }
+
+  cfg.workspaceDir = chosenDir;
+  cfg.mode = "local";
+  writeConfig(cfg);
+  runtime.setWorkspaceDir(chosenDir);
+
+  await openBuiltInLocalWorkspace();
+  return { ok: true, workspaceDir: chosenDir };
 }
 
 async function openServerPicker() {
@@ -253,6 +363,19 @@ function buildAppMenu() {
           click: () => openBuiltInLocalWorkspace(),
         },
         {
+          label: "Choose Local Storage Folder...",
+          click: () => chooseWorkspaceFolderFlow(),
+        },
+        {
+          label: "Reveal Storage Folder in Finder",
+          click: () => {
+            const cfg = readConfig();
+            const dir = cfg.workspaceDir || DEFAULT_WORKSPACE_DIR;
+            fs.mkdirSync(dir, { recursive: true });
+            shell.openPath(dir);
+          },
+        },
+        {
           label: "Switch / Connect Server...",
           accelerator: "CmdOrCtrl+Shift+S",
           click: () => openServerPicker(),
@@ -338,6 +461,25 @@ function createTray() {
         click: () => openBuiltInLocalWorkspace(),
       },
       {
+        label: "Choose Local Storage Folder...",
+        click: () => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.show();
+            mainWindow.focus();
+          }
+          chooseWorkspaceFolderFlow();
+        },
+      },
+      {
+        label: "Reveal Storage Folder in Finder",
+        click: () => {
+          const cfg = readConfig();
+          const dir = cfg.workspaceDir || DEFAULT_WORKSPACE_DIR;
+          fs.mkdirSync(dir, { recursive: true });
+          shell.openPath(dir);
+        },
+      },
+      {
         label: "Knowledge Graph",
         click: () => dispatchInPageEvent("wedoc:open-graph"),
       },
@@ -379,9 +521,22 @@ ipcMain.handle("wedoc:get-config", () => {
     version: APP_VERSION,
     mode: cfg.mode,
     activeServer: cfg.activeServer,
+    workspaceDir: cfg.workspaceDir || DEFAULT_WORKSPACE_DIR,
     savedServers: cfg.savedServers,
     localUrl: runtime.httpUrl,
   };
+});
+
+ipcMain.handle("wedoc:choose-workspace-folder", async () => {
+  return await chooseWorkspaceFolderFlow();
+});
+
+ipcMain.handle("wedoc:reveal-workspace-folder", () => {
+  const cfg = readConfig();
+  const dir = cfg.workspaceDir || DEFAULT_WORKSPACE_DIR;
+  fs.mkdirSync(dir, { recursive: true });
+  shell.openPath(dir);
+  return { ok: true, workspaceDir: dir };
 });
 
 ipcMain.handle("wedoc:open-local", async () => {

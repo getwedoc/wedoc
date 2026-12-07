@@ -10,6 +10,7 @@ import {
   IconTemplate,
   IconTopologyStar3,
   IconFolderFilled,
+  IconFolderOpen,
 } from "@tabler/icons-react";
 import { getContrastText, useSpaceColor } from "@/features/space/space-color-store";
 import { Link, useLocation } from "react-router-dom";
@@ -103,13 +104,17 @@ export default function GlobalSidebar() {
       icon: IconTopologyStar3,
       path: "/graph",
     },
-    {
-      label: "Templates",
-      icon: IconTemplate,
-      path: "/templates",
-      disabled: !hasTemplates,
-      prefetch: () => prefetchTemplates(),
-    },
+    ...(hasTemplates
+      ? [
+          {
+            label: "Templates",
+            icon: IconTemplate,
+            path: "/templates",
+            disabled: false,
+            prefetch: () => prefetchTemplates(),
+          },
+        ]
+      : []),
   ];
   const { data: favoriteSpacesData, isPending: isFavoritesPending } = useFavoritesQuery("space");
   const favoriteSpaces = favoriteSpacesData?.pages.flatMap((p) => p.items) ?? [];
@@ -207,6 +212,16 @@ export default function GlobalSidebar() {
       </ScrollArea>
 
       <div className={classes.bottomSection}>
+        {typeof window !== "undefined" &&
+          Boolean((window as any).wedocDesktop?.chooseWorkspaceFolder) && (
+            <UnstyledButton
+              className={classes.link}
+              onClick={() => (window as any).wedocDesktop?.chooseWorkspaceFolder()}
+            >
+              <IconFolderOpen className={classes.linkIcon} stroke={2} />
+              <span>Local Save Folder</span>
+            </UnstyledButton>
+          )}
         <UnstyledButton
           className={classes.link}
           onClick={openInvite}

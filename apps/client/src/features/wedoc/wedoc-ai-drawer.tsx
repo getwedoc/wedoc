@@ -52,9 +52,10 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const [copiedLabel, setCopiedLabel] = useState("");
 
   const mcpCommand =
-    'claude mcp add wedoc -e WEDOC_API_URL="' +
-    window.location.origin +
-    '" -- node ~/Library/Application\\ Support/WeDoc/mcp-server.js';
+    "claude mcp add wedoc -- node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
+
+  const geminiCommand =
+    "gemini mcp add wedoc node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
 
   const mcpJson = JSON.stringify(
     {
@@ -62,9 +63,6 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         wedoc: {
           command: "node",
           args: ["~/Library/Application Support/WeDoc/mcp-server.js"],
-          env: {
-            WEDOC_API_URL: window.location.origin,
-          },
         },
       },
     },
@@ -363,9 +361,17 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
         <Tabs.Panel value="mcp">
           <Stack gap="sm">
-            <Text size="xs" c="dimmed">
-              Connect Claude Code, Gemini CLI, Antigravity, Cursor, or Claude Desktop to your WeDoc workspace using the Model Context Protocol (MCP).
-            </Text>
+            <Paper p="sm" radius="md" withBorder>
+              <Group justify="space-between" align="center">
+                <Text size="sm" fw={700}>
+                  WeDoc Desktop MCP
+                </Text>
+                <Code>wedoc · v2.6.1</Code>
+              </Group>
+              <Text size="xs" c="dimmed" mt={4}>
+                8 live tools: workspace info, spaces, pages, search, read, knowledge graph, create space, and create page.
+              </Text>
+            </Paper>
 
             <Text size="xs" fw={700}>
               Claude Code CLI
@@ -380,7 +386,19 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             </Button>
 
             <Text size="xs" fw={700} mt="xs">
-              Gemini CLI / Antigravity / Cursor / Claude Desktop JSON
+              Gemini CLI
+            </Text>
+            <Code block>{geminiCommand}</Code>
+            <Button
+              size="xs"
+              variant="default"
+              onClick={() => copyText(geminiCommand, "Copied Gemini CLI command")}
+            >
+              Copy Gemini CLI Command
+            </Button>
+
+            <Text size="xs" fw={700} mt="xs">
+              Antigravity / Cursor / Claude Desktop JSON
             </Text>
             <Code block>{mcpJson}</Code>
             <Button

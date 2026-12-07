@@ -19,18 +19,18 @@
 
 ## Download WeDoc Desktop (macOS)
 
-Download the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v2.6.0)** or **[getwedoc.github.io](https://getwedoc.github.io/)** — **zero Docker or terminal setup required**:
+Download the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v2.6.1)** or **[getwedoc.github.io](https://getwedoc.github.io/)** — **zero Docker or terminal setup required**:
 
 | Platform | Architecture | Download |
 | --- | --- | --- |
-| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-2.6.0-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.6.0/WeDoc-2.6.0-arm64.dmg) |
-| macOS 12+ | Intel (x64) | [WeDoc-2.6.0.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.6.0/WeDoc-2.6.0.dmg) |
+| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-2.6.1-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.6.1/WeDoc-2.6.1-arm64.dmg) |
+| macOS 12+ | Intel (x64) | [WeDoc-2.6.1.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.6.1/WeDoc-2.6.1.dmg) |
 
 > **First Launch on macOS (Unsigned Community Build):** After dragging `WeDoc.app` to Applications, right-click `WeDoc.app` and select **Open** once (or run `xattr -cr /Applications/WeDoc.app`).
 
 ---
 
-## Key Features (v2.6.0)
+## Key Features (v2.6.1)
 
 - **One Unified App — Offline & Online (Built on Docmost):** Double-click `WeDoc.app` to run the full WeDoc collaborative wiki 100% offline with embedded PostgreSQL 17 and Redis 7 bundled inside the app — zero Docker needed. Press `Cmd+Shift+S` anytime to switch to any remote or self-hosted WeDoc team server.
 - **Instant Local Wi-Fi Collaboration:** Click **Wi-Fi Share** in the header to display your local network URL and scannable QR code. Anyone on the same Wi-Fi opens your workspace in their browser and co-edits live with real-time Yjs cursors.

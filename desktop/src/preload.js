@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld("wedocDesktop", {
   switchServer: () => ipcRenderer.invoke("wedoc:switch-server"),
   openServerPicker: () => ipcRenderer.invoke("wedoc:switch-server"),
   retryConnection: () => ipcRenderer.invoke("wedoc:retry-connection"),
+  chooseWorkspaceFolder: () => ipcRenderer.invoke("wedoc:choose-workspace-folder"),
+  revealWorkspaceFolder: () => ipcRenderer.invoke("wedoc:reveal-workspace-folder"),
   onBootStatus: (callback) => {
     ipcRenderer.removeAllListeners("wedoc:boot-status");
     ipcRenderer.on("wedoc:boot-status", (_event, payload) => callback(payload));

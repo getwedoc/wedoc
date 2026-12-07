@@ -241,11 +241,16 @@
       <div class="local-card">
         <div class="local-meta">
           <div class="local-title">Built-In Local WeDoc</div>
-          <div class="local-desc">Offline workspace with Wi-Fi sharing</div>
+          <div id="local-folder-path" class="local-desc">Offline workspace with Wi-Fi sharing</div>
         </div>
-        <button id="open-local" class="btn-secondary" type="button">
-          Open Local
-        </button>
+        <div style="display:flex;gap:8px;flex-shrink:0;">
+          <button id="choose-folder" class="btn-secondary" type="button">
+            Choose Folder
+          </button>
+          <button id="open-local" class="btn-secondary" type="button">
+            Open Local
+          </button>
+        </div>
       </div>
 
       <div class="divider"></div>
@@ -359,9 +364,16 @@
         window.wedocDesktop.openLocalWorkspace();
       });
 
+      document.getElementById("choose-folder").addEventListener("click", () => {
+        window.wedocDesktop.chooseWorkspaceFolder();
+      });
+
       (async () => {
         const cfg = await window.wedocDesktop.getConfig();
         footerEl.textContent = `WeDoc Desktop v${cfg.version} · Cmd+Shift+S to switch servers anytime`;
+        if (cfg.workspaceDir) {
+          document.getElementById("local-folder-path").textContent = cfg.workspaceDir;
+        }
         if (cfg.activeServer) {
           urlInput.value = cfg.activeServer;
         }
