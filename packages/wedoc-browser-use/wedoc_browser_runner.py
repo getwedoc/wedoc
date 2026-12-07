@@ -128,6 +128,90 @@ class WedocLogHandler(logging.Handler):
             pass
 
 
+def _extract_local_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
+    """Repair small local Ollama/LM Studio models (like llama3.2:3b) that emit
+    their `python` or `finish` tool call as raw JSON text instead of structured tool_calls."""
+    raw = (text or "").strip()
+    if not raw:
+        return None
+
+    # Strip optional markdown code fences around JSON
+    fenced = re.match(r"^```(?:json)?\s*([\s\S]*?)\s*```$", raw, re.I)
+    candidate = fenced.group(1).strip() if fenced else raw
+
+    # Try parsing direct JSON object or extracting embedded {"name": ...} JSON
+    parsed = None
+    try:
+        obj = json.loads(candidate)
+        if isinstance(obj, dict):
+            parsed = obj
+    except Exception:
+        m = re.search(r"\{[\s\S]*\"name\"\s*:\s*\"(?:python|finish|search|done)\"[\s\S]*\}", candidate)
+        if m:
+            try:
+                obj = json.loads(m.group(0))
+                if isinstance(obj, dict):
+                    parsed = obj
+            except Exception:
+                pass
+
+    if isinstance(parsed, dict):
+        name = str(parsed.get("name") or parsed.get("tool") or "").strip()
+        args = parsed.get("parameters") or parsed.get("arguments") or parsed.get("args")
+        if name in ("python", "finish", "search") and isinstance(args, dict):
+            return name, args
+        if name == "done" and isinstance(args, dict):
+            return "finish", args
+
+    # If model wrote a bare ```python ... ``` block containing browser helpers, run it!
+    py_block = re.search(r"```python\s*([\s\S]*?)```", raw, re.I)
+    if py_block:
+        code = py_block.group(1).strip()
+        if any(k in code for k in ("goto", "open", "page_info", "click", "list_tabs", "browser", "ax_tree", "cdp")):
+            return "python", {"code": code}
+
+    return None
+
+
+def _build_local_openai_model(model: str, base_url: str, api_key: str) -> Any:
+    """Build a Pydantic AI OpenAIChatModel tuned for local Ollama / LM Studio models,
+    including automatic JSON-text-to-ToolCallPart repair for smaller local models."""
+    import uuid
+    from browser_use.llm import compatible_profile
+    from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
+    from pydantic_ai.models.openai import OpenAIChatModel
+    from pydantic_ai.providers.openai import OpenAIProvider
+
+    class WedocLocalChatModel(OpenAIChatModel):
+        async def request(self, messages, model_settings, model_request_parameters):
+            resp = await super().request(messages, model_settings, model_request_parameters)
+            if isinstance(resp, ModelResponse):
+                has_tool_call = any(isinstance(p, ToolCallPart) for p in resp.parts)
+                if not has_tool_call:
+                    combined_text = "\n".join(
+                        p.content for p in resp.parts if isinstance(p, TextPart) and p.content
+                    )
+                    repaired = _extract_local_tool_call(combined_text)
+                    if repaired:
+                        tool_name, tool_args = repaired
+                        resp = ModelResponse(
+                            parts=[
+                                ToolCallPart(
+                                    tool_name=tool_name,
+                                    args=tool_args,
+                                    tool_call_id=f"local_{uuid.uuid4().hex[:10]}",
+                                )
+                            ],
+                            usage=resp.usage,
+                            model_name=resp.model_name,
+                            timestamp=resp.timestamp,
+                        )
+            return resp
+
+    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
+    return WedocLocalChatModel(model, provider=provider, profile=compatible_profile())
+
+
 def build_llm(cfg: dict[str, Any]) -> tuple[Any, bool]:
     """Build the Browser Use 1.0 LLM instance from WeDoc's provider config.
     Returns (llm, use_vision).
@@ -141,7 +225,7 @@ def build_llm(cfg: dict[str, Any]) -> tuple[Any, bool]:
         if not base.endswith("/v1"):
             base = f"{base}/v1"
         model = str(cfg.get("ollamaModel") or "llama3.2").strip()
-        llm = ChatOpenAI(model=model, base_url=base, api_key="ollama")
+        llm = _build_local_openai_model(model=model, base_url=base, api_key="ollama")
         return llm, is_ollama_vision_model(model)
 
     if provider == "gemini":
@@ -164,6 +248,8 @@ def build_llm(cfg: dict[str, Any]) -> tuple[Any, bool]:
     model = str(cfg.get("openaiModel") or "gpt-4o-mini").strip()
     is_local = "localhost" in base or "127.0.0.1" in base
     use_vision = (not is_local) or is_ollama_vision_model(model)
+    if is_local:
+        return _build_local_openai_model(model=model, base_url=base, api_key=api_key), use_vision
     return ChatOpenAI(model=model, base_url=base, api_key=api_key), use_vision
 
 
@@ -236,41 +322,45 @@ async def run_research_task(req: dict[str, Any]) -> None:
 
     emit("status", {"stage": "starting", "message": "Launching WeDoc Deep Research Browser..."})
 
-    chrome_path = find_local_chrome()
-    browser = Browser(
-        "chromium",
-        headless=True,
-        executable_path=chrome_path,
-        captcha_solver=False,
-    )
+    try:
+        chrome_path = find_local_chrome()
+        browser = Browser(
+            "chromium",
+            headless=True,
+            executable_path=chrome_path,
+        )
 
-    llm, use_vision = build_llm(cfg)
+        llm, use_vision = build_llm(cfg)
 
-    full_task = task
-    if start_url and start_url.startswith(("http://", "https://")):
-        full_task = f"Start by opening {start_url}.\n\n{task}"
+        full_task = task
+        if start_url and start_url.startswith(("http://", "https://")):
+            full_task = f"Start by opening {start_url}.\n\n{task}"
 
-    extend_prompt = "\n".join(
-        part
-        for part in [
-            "You are WeDoc Deep Research running inside WeDoc Desktop.",
-            "Browse real websites thoroughly like a human researcher: open pages, click links, read tables and articles, cross-verify facts, and include full clickable source URLs in your final report.",
-            "Never attempt to bypass or solve CAPTCHAs or human verification gates; if blocked, report the block cleanly and use another authoritative source.",
-            "Respond in clean, well-structured Markdown with zero emojis.",
-            f"\n--- ACTIVE WEDOC SKILLS ---\n{skills_context[:2500]}" if skills_context else "",
-        ]
-        if part
-    )
+        extend_prompt = "\n".join(
+            part
+            for part in [
+                "You are WeDoc Deep Research running inside WeDoc Desktop.",
+                "Always navigate and inspect real websites using the browser helpers (goto, page_info, ax_tree, click, fill, scroll) so the user can watch your live browser session in WeDoc.",
+                "Browse real websites thoroughly like a human researcher: open pages, click links, read tables and articles, cross-verify facts, and include full clickable source URLs in your final report.",
+                "Never attempt to bypass or solve CAPTCHAs or human verification gates; if blocked, report the block cleanly and use another authoritative source.",
+                "Respond in clean, well-structured Markdown with zero emojis.",
+                f"\n--- ACTIVE WEDOC SKILLS ---\n{skills_context[:2500]}" if skills_context else "",
+            ]
+            if part
+        )
 
-    agent = Agent(
-        task=full_task,
-        llm=llm,
-        browser=browser,
-        use_vision=use_vision,
-        highlight_actions=True,
-        judge=False,
-        extend_system_message=extend_prompt,
-    )
+        agent = Agent(
+            task=full_task,
+            llm=llm,
+            browser=browser,
+            use_vision=use_vision,
+            highlight_actions=True,
+            judge=False,
+            extend_system_message=extend_prompt,
+        )
+    except Exception as exc:
+        emit("error", {"error": clean_branding(str(exc))})
+        return
 
     visited_urls: list[dict[str, str]] = []
     seen_urls: set[str] = set()
