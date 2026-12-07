@@ -479,7 +479,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
         wv.removeEventListener("did-navigate-in-page", onNav);
         wv.removeEventListener("page-title-updated", onTitle);
       };
-    }, [hasElectronWebview, readerMode]);
+    }, [hasElectronWebview, readerMode, Boolean(state.url && state.url !== "about:blank")]);
 
     const loadInReader = async (url: string) => {
       setLoading(true);

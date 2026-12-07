@@ -181,9 +181,12 @@ def _extract_local_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
 
 
 def _build_local_openai_model(model: str, base_url: str, api_key: str) -> Any:
-    """Build a Pydantic AI OpenAIChatModel tuned for local Ollama / LM Studio models,
-    including automatic JSON-text-to-ToolCallPart repair for smaller local models."""
+    """Build a Pydantic AI OpenAIChatModel tuned for local Ollama, LM Studio,
+    OpenRouter, NVIDIA NIM, and other OpenAI-compatible servers, including
+    automatic JSON-text-to-ToolCallPart repair."""
     import uuid
+    import httpx
+    from openai import AsyncOpenAI
     from browser_use.llm import compatible_profile
     from pydantic_ai.messages import ModelResponse, TextPart, ToolCallPart
     from pydantic_ai.models.openai import OpenAIChatModel
@@ -215,7 +218,19 @@ def _build_local_openai_model(model: str, base_url: str, api_key: str) -> Any:
                         )
             return resp
 
-    provider = OpenAIProvider(base_url=base_url, api_key=api_key)
+    default_headers = {}
+    if "openrouter.ai" in base_url.lower():
+        default_headers = {
+            "HTTP-Referer": "https://getwedoc.github.io",
+            "X-Title": "WeDoc",
+        }
+    client = AsyncOpenAI(
+        base_url=base_url,
+        api_key=api_key or "local",
+        default_headers=default_headers or None,
+        http_client=httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=15.0)),
+    )
+    provider = OpenAIProvider(openai_client=client)
     return WedocLocalChatModel(model, provider=provider, profile=compatible_profile())
 
 
@@ -255,9 +270,9 @@ def build_llm(cfg: dict[str, Any]) -> tuple[Any, bool]:
     model = str(cfg.get("openaiModel") or "gpt-4o-mini").strip()
     is_official_openai = "api.openai.com" in base.lower()
     is_local = "localhost" in base.lower() or "127.0.0.1" in base.lower()
-    use_vision = is_official_openai or is_ollama_vision_model(model) or ("vl" in model.lower()) or ("vision" in model.lower())
-    # Use Chat Completions + compatible_profile + JSON tool-call repair for ALL third-party / local endpoints
-    # (NVIDIA NIM, OpenRouter, LM Studio, vLLM, Ollama) so Responses API quirks never break runs.
+    # Default third-party OpenAI-compatible endpoints to DOM/text mode first for maximum reliability
+    # (many NIM / OpenRouter / LM Studio endpoints reject multi-image tool payloads); official OpenAI keeps vision.
+    use_vision = is_official_openai
     if not is_official_openai or is_local:
         return _build_local_openai_model(model=model, base_url=base, api_key=api_key), use_vision
     return ChatOpenAI(model=model, base_url=base, api_key=api_key), use_vision
@@ -406,10 +421,31 @@ async def run_research_task(req: dict[str, Any]) -> None:
             "status",
             {
                 "stage": "running",
-                "message": f"Researching with {cfg.get('provider', 'ollama')} ({'vision' if use_vision else 'DOM/text'} mode)...",
+                "message": f"Searching & browsing ({cfg.get('provider', 'ollama')} · {'vision' if use_vision else 'DOM/text'})...",
             },
         )
         result = await agent.run(max_steps=max_steps, timeout=timeout_s)
+
+        # Self-healing retry: if vision payload was rejected (400 / image / multimodal), retry cleanly in DOM/text mode
+        if (
+            result.status == "error"
+            and use_vision
+            and result.error
+            and any(k in result.error.lower() for k in ("image", "vision", "multimodal", "content", "400"))
+        ):
+            emit("status", {"stage": "running", "message": "Retrying research in DOM/text mode..."})
+            retry_browser = Browser("chromium", headless=True, executable_path=chrome_path)
+            retry_agent = Agent(
+                task=full_task,
+                llm=llm,
+                browser=retry_browser,
+                use_vision=False,
+                highlight_actions=True,
+                judge=False,
+                extend_system_message=extend_prompt,
+            )
+            result = await retry_agent.run(max_steps=max_steps, timeout=timeout_s)
+
         # Capture one final frame before closing browser
         final_snap = await asyncio.to_thread(capture_live_state, browser)
         if final_snap:

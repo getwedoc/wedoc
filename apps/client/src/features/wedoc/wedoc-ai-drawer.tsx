@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
+import { ErrorBoundary } from "react-error-boundary";
 import {
   ActionIcon,
   Badge,
@@ -32,10 +33,13 @@ import {
   IconEye,
   IconEyeOff,
   IconGlobe,
+  IconHistory,
   IconMessageCircle,
   IconPlayerStop,
   IconPlugConnected,
+  IconPlus,
   IconRefresh,
+  IconSearch,
   IconSparkles,
   IconTrash,
   IconWand,
@@ -44,9 +48,12 @@ import {
 import {
   BrowserBridgeCommand,
   copyToClipboard,
+  deleteAiChatSession,
+  fetchAiChats,
   fetchAiSkills,
   fetchOllamaModels,
   loadAiConfig,
+  saveAiChatSession,
   saveAiConfig,
   saveBrowserPageToWedoc,
   sendBrowserCommandResult,
@@ -55,6 +62,8 @@ import {
   WedocAgentAction,
   WedocAiConfig,
   WedocAiSkill,
+  WedocChatSession,
+  WedocChatWorkItem,
 } from "@/features/wedoc/wedoc-api";
 import { WedocChatMarkdown } from "@/features/wedoc/wedoc-chat-markdown";
 import { NeuralThinkingVisualizer } from "@/features/wedoc/neural-thinking-visualizer";
@@ -81,6 +90,54 @@ type PanelTab = "chat" | "providers" | "mcp";
 
 const WIDTH_STORAGE_KEY = "wedoc_ai_panel_width_v2";
 const CLARITY_STORAGE_KEY = "wedoc_ai_panel_clarity_v3";
+const CHATS_LOCAL_KEY = "wedoc_ai_chat_sessions_v1";
+const ACTIVE_CHAT_LOCAL_KEY = "wedoc_ai_active_chat_id_v1";
+
+const WELCOME_MSG: ChatMsg = {
+  role: "assistant",
+  content:
+    "WeDoc AI is ready with full workspace superpowers, deep web research, and persistent chat & work history. Start a new chat anytime or resume previous sessions from History.",
+};
+
+function createFreshSession(): WedocChatSession {
+  const now = new Date().toISOString();
+  return {
+    id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    title: "New Chat",
+    createdAt: now,
+    updatedAt: now,
+    messages: [WELCOME_MSG],
+    workHistory: [],
+    visitedUrls: [],
+  };
+}
+
+function loadLocalChatSessions(): WedocChatSession[] {
+  try {
+    const raw = localStorage.getItem(CHATS_LOCAL_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((s) => s && s.id) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveLocalChatSessions(sessions: WedocChatSession[]) {
+  try {
+    localStorage.setItem(CHATS_LOCAL_KEY, JSON.stringify(sessions.slice(0, 40)));
+  } catch {}
+}
+
+function inferWorkKind(tool: string): WedocChatWorkItem["kind"] {
+  if (tool === "deep_web_research" || tool === "web_search" || tool.startsWith("browser_")) return "research";
+  if (tool === "create_page") return "page_created";
+  if (tool === "update_page" || tool === "move_page") return "page_updated";
+  if (tool === "create_space" || tool === "update_space") return "space_created";
+  if (tool === "take_web_screenshot") return "screenshot";
+  if (tool === "download_web_file") return "download";
+  if (tool === "create_workspace") return "workspace";
+  return "tool";
+}
 const MIN_PANEL_WIDTH = 360;
 const DEFAULT_PANEL_WIDTH = 470;
 const MAX_PANEL_WIDTH = 980;
@@ -199,13 +256,35 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
   const [skills, setSkills] = useState<WedocAiSkill[]>([]);
   const [cfg, setCfg] = useState<WedocAiConfig>(() => loadAiConfig());
-  const [messages, setMessages] = useState<ChatMsg[]>([
-    {
-      role: "assistant",
-      content:
-        "WeDoc AI is ready with full workspace superpowers and live web research. Ask me to create spaces, draft or edit pages directly, create new local workspaces, or research topics live in the built-in browser.",
-    },
-  ]);
+
+  // Persistent Chat & Work History Sessions
+  const [sessions, setSessions] = useState<WedocChatSession[]>(() => {
+    const saved = loadLocalChatSessions();
+    return saved.length > 0 ? saved : [createFreshSession()];
+  });
+  const [activeSessionId, setActiveSessionId] = useState<string>(() => {
+    try {
+      const savedId = localStorage.getItem(ACTIVE_CHAT_LOCAL_KEY);
+      const saved = loadLocalChatSessions();
+      if (savedId && saved.some((s) => s.id === savedId)) return savedId;
+      if (saved.length > 0) return saved[0].id;
+    } catch {}
+    return "";
+  });
+  const activeSession = useMemo(() => {
+    const found = sessions.find((s) => s.id === activeSessionId);
+    return found || sessions[0];
+  }, [sessions, activeSessionId]);
+
+  const [messages, setMessages] = useState<ChatMsg[]>(() =>
+    activeSession?.messages?.length ? activeSession.messages : [WELCOME_MSG],
+  );
+  const [workHistory, setWorkHistory] = useState<WedocChatWorkItem[]>(
+    () => activeSession?.workHistory || [],
+  );
+  const [showHistoryPane, setShowHistoryPane] = useState(false);
+  const [historySubTab, setHistorySubTab] = useState<"chats" | "work">("chats");
+  const [historySearch, setHistorySearch] = useState("");
   const [prompt, setPrompt] = useState("");
   const [useRag, setUseRag] = useState(true);
   const [sending, setSending] = useState(false);
@@ -299,7 +378,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
   const activeSkillsCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills]);
 
-  // Load AI skills when panel opens
+  // Load AI skills + workspace-persisted Chat & Work History when panel opens
   useEffect(() => {
     if (!opened) return;
     fetchAiSkills()
@@ -309,7 +388,172 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         }
       })
       .catch(() => {});
+
+    fetchAiChats()
+      .then((res) => {
+        if (!res?.ok || !Array.isArray(res.sessions) || res.sessions.length === 0) return;
+        setSessions((prev) => {
+          const byId = new Map<string, WedocChatSession>();
+          for (const s of res.sessions) byId.set(s.id, s);
+          for (const s of prev) {
+            const existing = byId.get(s.id);
+            if (!existing || String(s.updatedAt) > String(existing.updatedAt)) {
+              // Keep local session if newer or has user messages
+              if ((s.messages?.length || 0) > 1 || !existing) byId.set(s.id, s);
+            }
+          }
+          const merged = Array.from(byId.values()).sort((a, b) =>
+            String(b.updatedAt || "").localeCompare(String(a.updatedAt || "")),
+          );
+          saveLocalChatSessions(merged);
+          return merged;
+        });
+      })
+      .catch(() => {});
   }, [opened]);
+
+  // Persist active chat session & work history automatically to localStorage + workspace disk
+  const persistCurrentSession = useCallback(
+    (
+      nextMessages: ChatMsg[],
+      nextWork: WedocChatWorkItem[],
+      nextVisited: Array<{ url: string; title: string }>,
+      sessionIdOverride?: string,
+    ) => {
+      const targetId = sessionIdOverride || activeSession?.id;
+      if (!targetId) return;
+      const firstUser = nextMessages.find((m) => m.role === "user")?.content?.trim();
+      const autoTitle = firstUser
+        ? firstUser.replace(/\s+/g, " ").slice(0, 56)
+        : "New Chat";
+      const now = new Date().toISOString();
+      const updatedSession: WedocChatSession = {
+        id: targetId,
+        title: autoTitle,
+        createdAt: activeSession?.createdAt || now,
+        updatedAt: now,
+        messages: nextMessages.slice(-120),
+        workHistory: nextWork.slice(-100),
+        visitedUrls: nextVisited.slice(-30),
+      };
+
+      setSessions((prev) => {
+        const rest = prev.filter((s) => s.id !== targetId);
+        const nextList = [updatedSession, ...rest].slice(0, 60);
+        saveLocalChatSessions(nextList);
+        return nextList;
+      });
+      try {
+        localStorage.setItem(ACTIVE_CHAT_LOCAL_KEY, targetId);
+      } catch {}
+      // Persist to workspace disk silently
+      if (nextMessages.length > 1 || nextWork.length > 0) {
+        saveAiChatSession(updatedSession).catch(() => {});
+      }
+    },
+    [activeSession],
+  );
+
+  // Sync persistence whenever messages or workHistory update (debounced cleanly)
+  useEffect(() => {
+    if (!activeSession?.id) return;
+    if (messages.length <= 1 && workHistory.length === 0) return;
+    const t = window.setTimeout(() => {
+      persistCurrentSession(messages, workHistory, browserState.visited, activeSession.id);
+    }, 350);
+    return () => window.clearTimeout(t);
+  }, [messages, workHistory, browserState.visited, activeSession?.id, persistCurrentSession]);
+
+  const handleNewChat = useCallback(() => {
+    if (sending) {
+      stopReasonRef.current = "user";
+      abortRef.current?.abort();
+      abortRef.current = null;
+      setSending(false);
+    }
+    const fresh = createFreshSession();
+    setSessions((prev) => {
+      const next = [fresh, ...prev].slice(0, 60);
+      saveLocalChatSessions(next);
+      return next;
+    });
+    setActiveSessionId(fresh.id);
+    try {
+      localStorage.setItem(ACTIVE_CHAT_LOCAL_KEY, fresh.id);
+    } catch {}
+    setMessages([WELCOME_MSG]);
+    setWorkHistory([]);
+    setBrowserState((prev) => ({
+      ...prev,
+      url: "",
+      title: "WeDoc Research Activity",
+      aiActive: false,
+      aiActivityLabel: "",
+      liveFrame: null,
+      activityLog: [],
+      visited: [],
+    }));
+    setShowHistoryPane(false);
+    setActiveTab("chat");
+  }, [sending]);
+
+  const handleSelectSession = useCallback(
+    (sess: WedocChatSession) => {
+      if (sending) {
+        stopReasonRef.current = "user";
+        abortRef.current?.abort();
+        abortRef.current = null;
+        setSending(false);
+      }
+      setActiveSessionId(sess.id);
+      try {
+        localStorage.setItem(ACTIVE_CHAT_LOCAL_KEY, sess.id);
+      } catch {}
+      setMessages(sess.messages?.length ? sess.messages : [WELCOME_MSG]);
+      setWorkHistory(sess.workHistory || []);
+      setBrowserState((prev) => ({
+        ...prev,
+        url: sess.visitedUrls?.[sess.visitedUrls.length - 1]?.url || "",
+        title: sess.visitedUrls?.[sess.visitedUrls.length - 1]?.title || "WeDoc Research Activity",
+        aiActive: false,
+        aiActivityLabel: "",
+        liveFrame: null,
+        visited: sess.visitedUrls || [],
+      }));
+      setShowHistoryPane(false);
+      setActiveTab("chat");
+    },
+    [sending],
+  );
+
+  const handleDeleteSession = useCallback(
+    (id: string) => {
+      deleteAiChatSession(id).catch(() => {});
+      setSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== id);
+        const nextList = remaining.length > 0 ? remaining : [createFreshSession()];
+        saveLocalChatSessions(nextList);
+        if (id === activeSession?.id) {
+          const nextActive = nextList[0];
+          setActiveSessionId(nextActive.id);
+          setMessages(nextActive.messages?.length ? nextActive.messages : [WELCOME_MSG]);
+          setWorkHistory(nextActive.workHistory || []);
+        }
+        return nextList;
+      });
+    },
+    [activeSession?.id],
+  );
+
+  const allWorkHistory = useMemo(() => {
+    const items: Array<WedocChatWorkItem & { sessionTitle: string; sessionId: string }> = [];
+    for (const s of sessions) {
+      for (const w of s.workHistory || []) {
+        items.push({ ...w, sessionTitle: s.title, sessionId: s.id });
+      }
+    }
+    return items.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp))).slice(0, 80);
+  }, [sessions]);
 
   // Keep panel responsive on window resize
   useEffect(() => {
@@ -538,8 +782,16 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
     const history = messages
       .filter((m) => m.role === "user" || m.role === "assistant")
-      .slice(-6)
+      .slice(-14)
       .map((m) => ({ role: m.role, content: m.content }));
+
+    const workMemory =
+      workHistory.length > 0
+        ? workHistory
+            .slice(-12)
+            .map((w) => `- [${w.kind}] ${w.summary}${w.url ? ` (${w.url})` : ""}`)
+            .join("\n")
+        : undefined;
 
     const bCtx = extraBrowserCtx || attachedBrowserContext || undefined;
     if (attachedBrowserContext) setAttachedBrowserContext(null);
@@ -607,6 +859,17 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             },
             onDone: (res) => {
               doneHandled = true;
+              const nowIso = new Date().toISOString();
+              setWorkHistory((prev) => [
+                ...prev,
+                {
+                  id: `wh-${Date.now()}`,
+                  timestamp: nowIso,
+                  kind: "research",
+                  summary: `Deep Research: "${clean.slice(0, 60)}" (${res.steps || 1} steps)`,
+                  url: res.visitedUrls?.[0]?.url,
+                },
+              ]);
               setMessages((prev) => [
                 ...prev,
                 {
@@ -682,6 +945,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           sessionId: `sess-${Date.now()}`,
           activePageSlug: extractActivePageSlug(location.pathname),
           history,
+          workMemory,
           useWorkspaceRag: useRag,
           allowBrowser,
           liveBrowserAvailable: hasElectronWebview,
@@ -757,6 +1021,21 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             if (idx >= 0) accumulatedActions[idx] = act;
             else accumulatedActions.push(act);
             setLiveActions([...accumulatedActions]);
+
+            // Record work history item for every completed action so AI & user never lose track
+            if (act.ok !== false && act.summary) {
+              setWorkHistory((prev) => [
+                ...prev,
+                {
+                  id: act.id || `wh-${Date.now()}`,
+                  timestamp: new Date().toISOString(),
+                  kind: inferWorkKind(act.tool),
+                  summary: act.summary,
+                  navigateTo: act.navigateTo,
+                  url: act.args?.url ? String(act.args.url) : undefined,
+                },
+              ]);
+            }
 
             // Refresh UI immediately when AI creates/edits spaces or pages!
             if (act.mutated === "space" || act.mutated === "page") {
@@ -949,6 +1228,21 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         )}
 
         {/* Responsive Split Shell: Left = Live Research Browser (when open), Right = AI & MCP */}
+        <ErrorBoundary
+          fallbackRender={({ resetErrorBoundary }) => (
+            <Stack p="lg" align="center" justify="center" style={{ flex: 1 }}>
+              <Text size="sm" fw={700}>
+                WeDoc AI Panel recovered from a display error
+              </Text>
+              <Text size="xs" c="dimmed" ta="center">
+                Your chat history and workspace documents are safe.
+              </Text>
+              <Button size="xs" radius="xl" onClick={resetErrorBoundary}>
+                Reload AI Panel
+              </Button>
+            </Stack>
+          )}
+        >
         <Box
           style={{
             flex: "1 1 0%",
@@ -1076,6 +1370,35 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                   </Group>
 
                   <Group gap={4} wrap="nowrap">
+                    <Tooltip label="Start a new chat (keeps current chat saved)" withArrow>
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant="subtle"
+                        color={isDark ? "gray" : "dark"}
+                        onClick={handleNewChat}
+                        aria-label="New chat"
+                      >
+                        <IconPlus size={15} />
+                      </ActionIcon>
+                    </Tooltip>
+
+                    <Tooltip label={`Chat & Work History (${sessions.length})`} withArrow>
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant={showHistoryPane ? "filled" : "subtle"}
+                        color={isDark ? "gray" : "dark"}
+                        onClick={() => {
+                          setShowHistoryPane((prev) => !prev);
+                          setActiveTab("chat");
+                        }}
+                        aria-label="Toggle chat and work history"
+                      >
+                        <IconHistory size={15} />
+                      </ActionIcon>
+                    </Tooltip>
+
                     <Tooltip
                       label={browserOpen ? "Hide Research Browser" : "Open Live Research Browser"}
                       withArrow
@@ -1217,8 +1540,187 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 </Box>
               </Box>
 
+              {/* CHAT & HISTORY TAB */}
+              {activeTab === "chat" && showHistoryPane && (
+                <Box
+                  style={{
+                    flex: "1 1 0%",
+                    minHeight: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    padding: "12px 14px",
+                    paddingLeft: canSplitBrowser ? 14 : 18,
+                    gap: 10,
+                  }}
+                >
+                  <Group justify="space-between" align="center" gap="xs">
+                    <Group gap={6}>
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant={historySubTab === "chats" ? "filled" : "default"}
+                        onClick={() => setHistorySubTab("chats")}
+                      >
+                        Saved Chats ({sessions.length})
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant={historySubTab === "work" ? "filled" : "default"}
+                        onClick={() => setHistorySubTab("work")}
+                      >
+                        Work History ({allWorkHistory.length})
+                      </Button>
+                    </Group>
+                    <Button
+                      size="compact-xs"
+                      radius="xl"
+                      variant="filled"
+                      leftSection={<IconPlus size={12} />}
+                      onClick={handleNewChat}
+                    >
+                      New Chat
+                    </Button>
+                  </Group>
+
+                  <TextInput
+                    size="xs"
+                    radius="xl"
+                    leftSection={<IconSearch size={13} />}
+                    placeholder="Search saved chats or work history..."
+                    value={historySearch}
+                    onChange={(e) => setHistorySearch(e.currentTarget.value)}
+                  />
+
+                  <div className="wedoc-glass-scroll" style={{ display: "flex", flexDirection: "column", gap: 6, paddingRight: 4 }}>
+                    {historySubTab === "chats" &&
+                      sessions
+                        .filter((s) => {
+                          const q = historySearch.trim().toLowerCase();
+                          if (!q) return true;
+                          return (
+                            s.title.toLowerCase().includes(q) ||
+                            s.messages.some((m) => m.content.toLowerCase().includes(q))
+                          );
+                        })
+                        .map((s) => {
+                          const isCurrent = s.id === activeSession?.id;
+                          return (
+                            <Box
+                              key={s.id}
+                              className="wedoc-glass-card"
+                              p="xs"
+                              style={{
+                                cursor: "pointer",
+                                borderColor: isCurrent ? "var(--mantine-color-text)" : undefined,
+                              }}
+                              onClick={() => handleSelectSession(s)}
+                            >
+                              <Group justify="space-between" align="flex-start" wrap="nowrap" gap={6}>
+                                <Box style={{ minWidth: 0, flex: 1 }}>
+                                  <Group gap={6} wrap="nowrap">
+                                    <Text size="xs" fw={700} truncate>
+                                      {s.title || "New Chat"}
+                                    </Text>
+                                    {isCurrent && (
+                                      <Badge size="xs" radius="xl" variant="filled">
+                                        Active
+                                      </Badge>
+                                    )}
+                                  </Group>
+                                  <Text size="xs" c="dimmed" mt={2}>
+                                    {Math.max(0, (s.messages?.length || 1) - 1)} messages ·{" "}
+                                    {s.workHistory?.length || 0} actions ·{" "}
+                                    {new Date(s.updatedAt).toLocaleString([], {
+                                      month: "short",
+                                      day: "numeric",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}
+                                  </Text>
+                                </Box>
+                                <ActionIcon
+                                  size="xs"
+                                  radius="sm"
+                                  variant="subtle"
+                                  color="gray"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleDeleteSession(s.id);
+                                  }}
+                                  aria-label="Delete chat"
+                                >
+                                  <IconTrash size={12} />
+                                </ActionIcon>
+                              </Group>
+                            </Box>
+                          );
+                        })}
+
+                    {historySubTab === "work" &&
+                      (allWorkHistory.length === 0 ? (
+                        <Text size="xs" c="dimmed" ta="center" py="lg">
+                          No recorded AI work yet. Research runs, pages created/edited, screenshots, and downloads appear here automatically.
+                        </Text>
+                      ) : (
+                        allWorkHistory
+                          .filter((w) => {
+                            const q = historySearch.trim().toLowerCase();
+                            return !q || w.summary.toLowerCase().includes(q) || w.sessionTitle.toLowerCase().includes(q);
+                          })
+                          .map((w) => (
+                            <Box key={`${w.sessionId}-${w.id}`} className="wedoc-glass-card" p="xs">
+                              <Group justify="space-between" align="center" wrap="nowrap" gap={6}>
+                                <Box style={{ minWidth: 0, flex: 1 }}>
+                                  <Group gap={5} wrap="nowrap">
+                                    <Badge size="xs" radius="xl" variant="default">
+                                      {w.kind.replace("_", " ")}
+                                    </Badge>
+                                    <Text size="xs" c="dimmed" truncate>
+                                      {new Date(w.timestamp).toLocaleTimeString([], {
+                                        hour: "2-digit",
+                                        minute: "2-digit",
+                                      })}
+                                    </Text>
+                                  </Group>
+                                  <Text size="xs" fw={600} mt={4} lh={1.35}>
+                                    {w.summary}
+                                  </Text>
+                                </Box>
+                                {w.navigateTo && (
+                                  <Button
+                                    size="compact-xs"
+                                    radius="xl"
+                                    variant="default"
+                                    onClick={() => navigate(w.navigateTo!)}
+                                  >
+                                    Open
+                                  </Button>
+                                )}
+                                {!w.navigateTo && w.url && (
+                                  <Button
+                                    size="compact-xs"
+                                    radius="xl"
+                                    variant="default"
+                                    onClick={() => {
+                                      setBrowserOpen(true);
+                                      setShowHistoryPane(false);
+                                      setBrowserState((prev) => ({ ...prev, url: w.url! }));
+                                    }}
+                                  >
+                                    View
+                                  </Button>
+                                )}
+                              </Group>
+                            </Box>
+                          ))
+                      ))}
+                  </div>
+                </Box>
+              )}
+
               {/* CHAT TAB */}
-              {activeTab === "chat" && (
+              {activeTab === "chat" && !showHistoryPane && (
                 <Box
                   style={{
                     flex: "1 1 0%",
@@ -2048,6 +2550,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             </Box>
           )}
         </Box>
+        </ErrorBoundary>
       </Box>
     </Portal>
   );

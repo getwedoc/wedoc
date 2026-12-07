@@ -49,6 +49,39 @@ export interface WedocAiConfig {
 
 export type WedocSkillCategory = "research" | "writing" | "editing" | "workspace" | "custom";
 
+export interface WedocChatWorkItem {
+  id: string;
+  timestamp: string;
+  kind:
+    | "research"
+    | "page_created"
+    | "page_updated"
+    | "space_created"
+    | "screenshot"
+    | "download"
+    | "workspace"
+    | "tool";
+  summary: string;
+  url?: string;
+  navigateTo?: string;
+}
+
+export interface WedocChatSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messages: Array<{
+    role: "user" | "assistant" | "error";
+    content: string;
+    sources?: Array<{ id: string; title: string; slugId: string; spaceSlug: string }>;
+    actions?: WedocAgentAction[];
+    visitedUrls?: Array<{ url: string; title: string; excerpt?: string }>;
+  }>;
+  workHistory: WedocChatWorkItem[];
+  visitedUrls: Array<{ url: string; title: string }>;
+}
+
 export interface WedocAiSkill {
   id: string;
   slug: string;
@@ -147,6 +180,7 @@ export async function sendWedocAiChat(
     prompt: string;
     activePageSlug?: string;
     history: Array<{ role: string; content: string }>;
+    workMemory?: string;
     useWorkspaceRag: boolean;
     allowBrowser?: boolean;
     enableTools?: boolean;
@@ -214,6 +248,7 @@ export async function streamWedocAiChat(
     sessionId?: string;
     activePageSlug?: string;
     history: Array<{ role: string; content: string }>;
+    workMemory?: string;
     useWorkspaceRag: boolean;
     allowBrowser?: boolean;
     liveBrowserAvailable?: boolean;
@@ -445,6 +480,25 @@ export async function saveBrowserPageToWedoc(payload: {
   error?: string;
 }> {
   const res = await api.post("/wedoc/browser/save-page", payload);
+  return res.data;
+}
+
+export async function fetchAiChats(): Promise<{ ok: boolean; sessions: WedocChatSession[] }> {
+  const res = await api.post("/wedoc/chats/list", {});
+  return res.data;
+}
+
+export async function saveAiChatSession(
+  session: WedocChatSession,
+): Promise<{ ok: boolean; sessions: WedocChatSession[] }> {
+  const res = await api.post("/wedoc/chats/save", { session });
+  return res.data;
+}
+
+export async function deleteAiChatSession(
+  id: string,
+): Promise<{ ok: boolean; sessions: WedocChatSession[] }> {
+  const res = await api.post("/wedoc/chats/delete", { id });
   return res.data;
 }
 

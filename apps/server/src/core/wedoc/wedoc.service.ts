@@ -1766,6 +1766,7 @@ export class WedocService {
       activePageId?: string;
       activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
       liveBrowserAvailable?: boolean;
@@ -1934,6 +1935,7 @@ export class WedocService {
       'You can read, create, edit, move, and organize Spaces, Pages, and local Workspaces, and research live websites in the built-in browser.',
       'Respond concisely in clean Markdown with zero emojis.',
       spaces.length > 0 ? `\n--- WORKSPACE SPACES ---\n${spaceSummary}` : '',
+      params.workMemory ? `\n--- PRIOR WORK IN THIS SESSION ---\n${String(params.workMemory).slice(0, 2200)}` : '',
       skillsInstructions,
       toolProtocolInstructions,
       contextSections.length > 0
@@ -1946,7 +1948,7 @@ export class WedocService {
     const cfg = params.config || {};
     const conversation: Array<{ role: 'user' | 'assistant'; content: string }> = [
       ...(params.history || [])
-        .slice(-6)
+        .slice(-14)
         .filter((m) => m.role === 'user' || m.role === 'assistant')
         .map((m) => ({
           role: m.role as 'user' | 'assistant',

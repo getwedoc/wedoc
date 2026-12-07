@@ -11,6 +11,7 @@ import { WedocAiConfigDto, WedocService } from './wedoc.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
 import { WedocBrowserUseService } from './wedoc-browser-use.service';
+import { WedocChatSessionDto, WedocChatsService } from './wedoc-chats.service';
 import {
   BrowserBridgeResult,
   BrowserUseAction,
@@ -26,6 +27,7 @@ export class WedocController {
     private readonly webResearchService: WedocWebResearchService,
     private readonly browserBridge: WedocBrowserBridgeService,
     private readonly browserUseService: WedocBrowserUseService,
+    private readonly chatsService: WedocChatsService,
   ) {}
 
   @HttpCode(HttpStatus.OK)
@@ -54,6 +56,7 @@ export class WedocController {
       activePageId?: string;
       activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
       liveBrowserAvailable?: boolean;
@@ -80,6 +83,7 @@ export class WedocController {
       activePageId?: string;
       activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
       liveBrowserAvailable?: boolean;
@@ -422,6 +426,37 @@ export class WedocController {
   async deleteSkill(@Body() body: { id: string }) {
     const res = this.skillsService.deleteSkill(body?.id);
     return { ...res, skills: this.skillsService.listSkills() };
+  }
+
+  // Persistent Chat & Work History endpoints (per-workspace)
+  @HttpCode(HttpStatus.OK)
+  @Post('chats/list')
+  async listChats(@AuthWorkspace() workspace: Workspace) {
+    return { ok: true, sessions: this.chatsService.listSessions(workspace.id) };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('chats/save')
+  async saveChat(
+    @AuthWorkspace() workspace: Workspace,
+    @Body() body: { session: WedocChatSessionDto },
+  ) {
+    return {
+      ok: true,
+      sessions: this.chatsService.saveSession(workspace.id, body?.session),
+    };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('chats/delete')
+  async deleteChat(
+    @AuthWorkspace() workspace: Workspace,
+    @Body() body: { id: string },
+  ) {
+    return {
+      ok: true,
+      sessions: this.chatsService.deleteSession(workspace.id, body?.id),
+    };
   }
 
   @HttpCode(HttpStatus.OK)
