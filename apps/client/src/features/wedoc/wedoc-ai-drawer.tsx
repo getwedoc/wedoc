@@ -41,11 +41,13 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import {
+  BrowserBridgeCommand,
   copyToClipboard,
   fetchAiSkills,
   fetchOllamaModels,
   loadAiConfig,
   saveAiConfig,
+  sendBrowserCommandResult,
   streamWedocAiChat,
   WedocAgentAction,
   WedocAiConfig,
@@ -55,6 +57,7 @@ import { NeuralThinkingVisualizer } from "@/features/wedoc/neural-thinking-visua
 import {
   BrowserResearchState,
   WedocAiBrowserPanel,
+  WedocBrowserHandle,
 } from "@/features/wedoc/wedoc-ai-browser-panel";
 
 interface WedocAiDrawerProps {
@@ -103,7 +106,14 @@ const MCP_TOOLS_LIST = [
   { name: "delete_page", desc: "Soft-delete a page to Trash" },
   { name: "get_knowledge_graph", desc: "Nodes, links & parent hierarchy" },
   { name: "web_search", desc: "Live web research search engine" },
-  { name: "browse_url", desc: "Read and extract live web pages" },
+  { name: "browser_navigate", desc: "Open ANY live website in Chromium" },
+  { name: "browser_click", desc: "Click indexed element [1..N] like a human" },
+  { name: "browser_type", desc: "Type into search/form inputs + Enter" },
+  { name: "browser_scroll", desc: "Scroll live webpages up or down" },
+  { name: "browser_press_key", desc: "Press keyboard keys on live page" },
+  { name: "browser_back", desc: "Go back in live browser history" },
+  { name: "browser_inspect", desc: "Inspect live DOM elements & text" },
+  { name: "browser_extract", desc: "Extract full JS-rendered text & links" },
   { name: "list_skills", desc: "Read active & imported AI Skills" },
 ];
 
@@ -200,6 +210,71 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const pinnedToBottomRef = useRef(true);
   const resizeStartXRef = useRef(0);
   const resizeStartWidthRef = useRef(DEFAULT_PANEL_WIDTH);
+  const browserRef = useRef<WedocBrowserHandle | null>(null);
+  const hasElectronWebview = Boolean((window as any)?.wedocDesktop?.hasWebview);
+
+  const runBrowserBridgeCommand = useCallback(async (cmd: BrowserBridgeCommand) => {
+    setBrowserOpen(true);
+    setBrowserState((prev) => ({
+      ...prev,
+      url: cmd.args?.url ? String(cmd.args.url) : prev.url,
+      aiActive: true,
+      aiActivityLabel: `Running browser ${cmd.action}...`,
+    }));
+
+    // Wait briefly for WedocAiBrowserPanel ref to mount if browser panel was just opened
+    for (let i = 0; i < 40 && !browserRef.current; i++) {
+      await new Promise((r) => setTimeout(r, 80));
+    }
+
+    if (!browserRef.current) {
+      await sendBrowserCommandResult({
+        commandId: cmd.commandId,
+        ok: false,
+        error: "WeDoc Browser panel could not mount in time.",
+      }).catch(() => {});
+      return;
+    }
+
+    const res = await browserRef.current.executeCommand(cmd);
+    if (res.ok && res.data?.url) {
+      setBrowserState((prev) => ({
+        ...prev,
+        url: res.data.url,
+        title: res.data.title || prev.title,
+        visited: [
+          ...prev.visited.filter((v) => v.url !== res.data.url),
+          { url: res.data.url, title: res.data.title || res.data.url },
+        ].slice(-10),
+      }));
+    }
+    await sendBrowserCommandResult({
+      commandId: cmd.commandId,
+      ok: res.ok,
+      data: res.data,
+      error: res.error,
+    }).catch(() => {});
+  }, []);
+
+  // Keep a live SSE bridge connected while WeDoc Desktop is open so even external MCP clients can drive the browser!
+  useEffect(() => {
+    if (!opened || !hasElectronWebview) return;
+    let es: EventSource | null = null;
+    try {
+      es = new EventSource("/api/wedoc/browser/events", { withCredentials: true });
+      es.addEventListener("browser_command", (ev: MessageEvent) => {
+        try {
+          const cmd = JSON.parse(ev.data) as BrowserBridgeCommand;
+          if (cmd?.commandId) {
+            runBrowserBridgeCommand(cmd);
+          }
+        } catch {}
+      });
+    } catch {}
+    return () => {
+      es?.close();
+    };
+  }, [opened, hasElectronWebview, runBrowserBridgeCommand]);
 
   const canSplitBrowser = browserOpen && viewportWidth >= 900;
   const effectivePanelWidth = canSplitBrowser
@@ -427,10 +502,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       await streamWedocAiChat(
         {
           prompt: clean,
+          sessionId: `sess-${Date.now()}`,
           activePageSlug: extractActivePageSlug(location.pathname),
           history,
           useWorkspaceRag: useRag,
           allowBrowser,
+          liveBrowserAvailable: hasElectronWebview,
           enableTools: true,
           browserContext: bCtx,
           config: cfg,
@@ -438,6 +515,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         {
           onStatus: (st) => {
             if (st?.message) setLiveStatusText(st.message);
+          },
+          onBrowserCommand: (cmd) => {
+            runBrowserBridgeCommand(cmd);
           },
           onBrowser: (b) => {
             // Auto-open the Live Research Browser whenever AI navigates or searches!
@@ -678,6 +758,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
               }}
             >
               <WedocAiBrowserPanel
+                ref={browserRef}
                 state={browserState}
                 onNavigate={(url, title) =>
                   setBrowserState((prev) => ({
@@ -696,7 +777,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                   queryClient.invalidateQueries();
                   navigate(navPath);
                 }}
+                onStopAi={handleStop}
                 onClose={() => {
+                  browserRef.current?.clearOverlays();
                   setBrowserOpen(false);
                   setMobilePane("ai");
                 }}
@@ -1567,12 +1650,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                               WeDoc.app · MCP Server
                             </Text>
                             <Text size="xs" c="dimmed">
-                              18 live tools · Free & Open Source
+                              {MCP_TOOLS_LIST.length} live tools · Free & Open Source
                             </Text>
                           </Box>
                         </Group>
                         <Badge size="sm" radius="xl" variant="default">
-                          wedoc · v2.6.4
+                          wedoc · v2.6.5
                         </Badge>
                       </Group>
 

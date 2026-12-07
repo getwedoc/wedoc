@@ -17,7 +17,7 @@ const path = require("path");
 const readline = require("readline");
 
 const APP_NAME = "WeDoc";
-const APP_VERSION = "2.6.4";
+const APP_VERSION = "2.6.5";
 
 const USER_DATA_DIR =
   process.env.WEDOC_DATA_DIR ||
@@ -398,6 +398,80 @@ const TOOLS = [
     },
   },
   {
+    name: "browser_navigate",
+    description:
+      "Open ANY live website URL inside WeDoc's embedded Chromium browser (renders JavaScript/SPAs) and return numbered interactive elements [1..65] + visible page text.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Full http:// or https:// URL." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "browser_click",
+    description: "Click an indexed element [1..65] on the live webpage in WeDoc Browser like a human.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        index: { type: "number", description: "Element index from the latest browser snapshot." },
+      },
+      required: ["index"],
+    },
+  },
+  {
+    name: "browser_type",
+    description: "Type text into an indexed input/search field on the live webpage, optionally pressing Enter.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        index: { type: "number", description: "Input element index from the latest browser snapshot." },
+        text: { type: "string", description: "Text to type." },
+        pressEnter: { type: "boolean", description: "Press Enter to submit (default false)." },
+      },
+      required: ["index", "text"],
+    },
+  },
+  {
+    name: "browser_scroll",
+    description: "Scroll the live webpage down or up in WeDoc Browser.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        direction: { type: "string", description: "down or up" },
+        pages: { type: "number", description: "Viewport heights to scroll (default 0.85)." },
+      },
+      required: ["direction"],
+    },
+  },
+  {
+    name: "browser_press_key",
+    description: "Press a keyboard key (Enter, Escape, Tab, ArrowDown) in the live browser.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        key: { type: "string", description: "Key name." },
+      },
+      required: ["key"],
+    },
+  },
+  {
+    name: "browser_back",
+    description: "Navigate back in WeDoc's live browser history.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "browser_inspect",
+    description: "Inspect the currently open live browser page (numbered interactive elements + visible text).",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "browser_extract",
+    description: "Extract complete live JS-rendered readable text, headings, and links from the active browser page.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
     name: "browse_url",
     description: "Fetch and extract clean readable text, title, and links from any live webpage URL.",
     inputSchema: {
@@ -459,6 +533,29 @@ async function handleToolCall(name, args = {}) {
       baseUrl,
       "/api/wedoc/browser/search",
       { query: args.query, maxResults: args.maxResults || 6 },
+      cookie,
+    );
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
+  }
+
+  const browserCmdMap = {
+    browser_navigate: "navigate",
+    browser_click: "click",
+    browser_type: "type",
+    browser_scroll: "scroll",
+    browser_press_key: "press_key",
+    browser_back: "back",
+    browser_inspect: "inspect",
+    browser_extract: "extract",
+  };
+
+  if (browserCmdMap[name]) {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/command",
+      { action: browserCmdMap[name], args: args || {} },
       cookie,
     );
     const parsed = JSON.parse(res.body);

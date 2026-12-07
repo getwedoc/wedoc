@@ -43,7 +43,7 @@ import {
   WedocSkillCategory,
 } from "@/features/wedoc/wedoc-api";
 
-const WEDOC_APP_VERSION = "2.6.4";
+const WEDOC_APP_VERSION = "2.6.5";
 
 const MCP_TOOLS = [
   { name: "get_workspace_info", desc: "Returns WeDoc version, workspace name, save folder, and live counts." },
@@ -62,6 +62,14 @@ const MCP_TOOLS = [
   { name: "delete_page", desc: "Soft-deletes a page into Trash (recoverable)." },
   { name: "get_knowledge_graph", desc: "Returns workspace nodes, explicit backlinks, and parent links." },
   { name: "web_search", desc: "Runs live web search for up-to-date research sources and docs." },
+  { name: "browser_navigate", desc: "Opens ANY live website inside WeDoc's Chromium browser and indexes elements [1..65]." },
+  { name: "browser_click", desc: "Clicks an indexed element [1..65] on the live webpage with animated AI cursor." },
+  { name: "browser_type", desc: "Types into search/form inputs on the live webpage and optionally submits." },
+  { name: "browser_scroll", desc: "Scrolls live webpages down or up like a human." },
+  { name: "browser_press_key", desc: "Presses Enter, Escape, Tab, or Arrow keys on the live webpage." },
+  { name: "browser_back", desc: "Navigates back in WeDoc's live browser history." },
+  { name: "browser_inspect", desc: "Re-scans live DOM interactive elements and visible viewport text." },
+  { name: "browser_extract", desc: "Extracts complete JS-rendered text, headings, and links from the active page." },
   { name: "browse_url", desc: "Fetches and extracts readable content and links from any webpage URL." },
   { name: "list_skills", desc: "Lists active built-in and imported WeDoc AI Skills." },
 ];

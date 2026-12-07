@@ -1,5 +1,6 @@
-import { Body, Controller, HttpCode, HttpStatus, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Post, Res, UseGuards } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
+import * as crypto from 'crypto';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
@@ -7,6 +8,11 @@ import { User, Workspace } from '@docmost/db/types/entity.types';
 import { WedocAiConfigDto, WedocService } from './wedoc.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
+import {
+  BrowserBridgeResult,
+  BrowserUseAction,
+  WedocBrowserBridgeService,
+} from './wedoc-browser-bridge.service';
 
 @UseGuards(JwtAuthGuard)
 @Controller('wedoc')
@@ -15,6 +21,7 @@ export class WedocController {
     private readonly wedocService: WedocService,
     private readonly skillsService: WedocSkillsService,
     private readonly webResearchService: WedocWebResearchService,
+    private readonly browserBridge: WedocBrowserBridgeService,
   ) {}
 
   @HttpCode(HttpStatus.OK)
@@ -45,6 +52,7 @@ export class WedocController {
       history?: Array<{ role: string; content: string }>;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
+      liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
       config?: WedocAiConfigDto;
@@ -64,11 +72,13 @@ export class WedocController {
     @Body()
     body: {
       prompt: string;
+      sessionId?: string;
       activePageId?: string;
       activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
+      liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
       config?: WedocAiConfigDto;
@@ -104,6 +114,83 @@ export class WedocController {
     }
   }
 
+  // Persistent SSE stream so WeDoc Desktop's embedded browser can receive live MCP browser-use commands
+  @Get('browser/events')
+  async browserEvents(@Res() res: FastifyReply) {
+    res.hijack();
+    res.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const clientId = `desktop-${crypto.randomUUID().slice(0, 8)}`;
+    const sendEvt = (name: string, payload: any) => {
+      if (res.raw.writableEnded) return;
+      try {
+        res.raw.write(`event: ${name}\ndata: ${JSON.stringify(payload)}\n\n`);
+      } catch {}
+    };
+
+    sendEvt('connected', { clientId });
+    const unregister = this.browserBridge.registerLiveClient(clientId, (cmd) => {
+      sendEvt('browser_command', cmd);
+    });
+
+    const heartbeat = setInterval(() => {
+      sendEvt('ping', { ts: Date.now() });
+    }, 20000);
+
+    res.raw.on('close', () => {
+      clearInterval(heartbeat);
+      unregister();
+    });
+  }
+
+  // Receive execution results back from the live Chromium <webview>
+  @HttpCode(HttpStatus.OK)
+  @Post('browser/command-result')
+  async browserCommandResult(
+    @Body() body: { commandId: string; ok: boolean; data?: any; error?: string },
+  ) {
+    const resolved = this.browserBridge.resolveCommand(body?.commandId, {
+      ok: Boolean(body?.ok),
+      data: body?.data,
+      error: body?.error,
+    });
+    return { ok: resolved };
+  }
+
+  // Execute a live browser-use command (used by MCP Server & automation clients)
+  @HttpCode(HttpStatus.OK)
+  @Post('browser/command')
+  async browserCommand(
+    @Body()
+    body: {
+      action: BrowserUseAction;
+      args?: Record<string, any>;
+    },
+  ): Promise<BrowserBridgeResult> {
+    if (!this.browserBridge.hasLiveClient()) {
+      // Graceful fallback for navigate / extract when browser window isn't connected
+      if (body?.action === 'navigate' && body?.args?.url) {
+        const res = await this.webResearchService.browseUrl(String(body.args.url));
+        return { ok: res.ok, data: res, error: res.error };
+      }
+      return {
+        ok: false,
+        error:
+          'WeDoc Live Research Browser is not open yet. Open WeDoc.app (and open AI & MCP) to let MCP control the live browser.',
+      };
+    }
+    return this.browserBridge.dispatchCommand({
+      sessionId: 'mcp',
+      action: body.action,
+      args: body.args || {},
+    });
+  }
+
   // Live Research Browser endpoints
   @HttpCode(HttpStatus.OK)
   @Post('browser/search')
@@ -122,7 +209,7 @@ export class WedocController {
   async browserSavePage(
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
-    @Body() body: { url: string; title?: string; spaceSlug?: string },
+    @Body() body: { url: string; title?: string; content?: string; spaceSlug?: string },
   ) {
     try {
       return await this.wedocService.saveWebPageToWedoc(user, workspace.id, body);

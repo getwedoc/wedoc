@@ -167,6 +167,22 @@ export async function sendWedocAiChat(
   return res.data;
 }
 
+export interface BrowserBridgeCommand {
+  commandId: string;
+  sessionId: string;
+  action:
+    | "navigate"
+    | "click"
+    | "type"
+    | "scroll"
+    | "press_key"
+    | "back"
+    | "forward"
+    | "inspect"
+    | "extract";
+  args: Record<string, any>;
+}
+
 export interface WedocStreamHandlers {
   onStatus?: (data: { stage: string; message: string }) => void;
   onBrowser?: (data: {
@@ -176,6 +192,7 @@ export interface WedocStreamHandlers {
     title?: string;
     excerpt?: string;
   }) => void;
+  onBrowserCommand?: (cmd: BrowserBridgeCommand) => void;
   onToolStart?: (data: WedocAgentAction) => void;
   onToolResult?: (data: WedocAgentAction) => void;
   onDone?: (data: {
@@ -192,10 +209,12 @@ export interface WedocStreamHandlers {
 export async function streamWedocAiChat(
   payload: {
     prompt: string;
+    sessionId?: string;
     activePageSlug?: string;
     history: Array<{ role: string; content: string }>;
     useWorkspaceRag: boolean;
     allowBrowser?: boolean;
+    liveBrowserAvailable?: boolean;
     enableTools?: boolean;
     browserContext?: { url?: string; title?: string; content?: string };
     config: WedocAiConfig;
@@ -242,6 +261,7 @@ export async function streamWedocAiChat(
 
     if (eventName === "status") handlers.onStatus?.(parsed);
     else if (eventName === "browser") handlers.onBrowser?.(parsed);
+    else if (eventName === "browser_command") handlers.onBrowserCommand?.(parsed);
     else if (eventName === "tool_start") handlers.onToolStart?.({ ...parsed, status: "running" });
     else if (eventName === "tool_result")
       handlers.onToolResult?.({ ...parsed, status: parsed.ok ? "done" : "error" });
@@ -278,9 +298,20 @@ export async function browserFetch(url: string): Promise<BrowsedPageResult> {
   return res.data;
 }
 
+export async function sendBrowserCommandResult(payload: {
+  commandId: string;
+  ok: boolean;
+  data?: any;
+  error?: string;
+}): Promise<{ ok: boolean }> {
+  const res = await api.post("/wedoc/browser/command-result", payload);
+  return res.data;
+}
+
 export async function saveBrowserPageToWedoc(payload: {
   url: string;
   title?: string;
+  content?: string;
   spaceSlug?: string;
 }): Promise<{
   ok: boolean;

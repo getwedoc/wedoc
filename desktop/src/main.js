@@ -446,6 +446,23 @@ function createWindow() {
     return { action: "deny" };
   });
 
+  // Configure embedded WeDoc AI Research Browser (<webview>) so links & popups stay live inside the panel
+  app.on("web-contents-created", (_event, contents) => {
+    if (contents.getType() === "webview") {
+      try {
+        contents.setUserAgent(
+          "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        );
+      } catch {}
+      contents.setWindowOpenHandler(({ url }) => {
+        if (/^https?:\/\//i.test(url)) {
+          contents.loadURL(url).catch(() => {});
+        }
+        return { action: "deny" };
+      });
+    }
+  });
+
   mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return;
     if (validatedURL && validatedURL.startsWith("http")) {

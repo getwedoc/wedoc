@@ -7,6 +7,7 @@ import * as os from 'os';
 import * as QRCode from 'qrcode';
 import { PageService } from '../page/services/page.service';
 import { SpaceService } from '../space/services/space.service';
+import { WedocBrowserBridgeService, BrowserUseAction } from './wedoc-browser-bridge.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
 
@@ -40,7 +41,7 @@ export interface WedocAgentActionRecord {
 }
 
 export interface WedocAgentStreamEvent {
-  type: 'status' | 'browser' | 'tool_start' | 'tool_result' | 'done' | 'error';
+  type: 'status' | 'browser' | 'browser_command' | 'tool_start' | 'tool_result' | 'done' | 'error';
   payload: Record<string, any>;
 }
 
@@ -227,7 +228,7 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   {
     name: 'web_search',
     description:
-      'Search the live web using the WeDoc Research Browser to find up-to-date information, articles, papers, and documentation.',
+      'Search the live web using open search APIs (Wikipedia, academic OpenAlex papers, web articles) to discover URLs to inspect.',
     parameters: {
       type: 'object',
       properties: {
@@ -238,9 +239,88 @@ const AGENT_TOOLS: AgentToolSchema[] = [
     },
   },
   {
+    name: 'browser_navigate',
+    description:
+      'Open ANY live website URL inside the real Chromium WeDoc Browser (renders JavaScript, SPAs, docs, apps) and return numbered interactive elements [1]..[65] + visible page text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Full https:// or http:// URL to open.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'browser_click',
+    description:
+      'Click an interactive element [index] on the live webpage like a human (with visible animated AI cursor) and return the updated page elements & text.',
+    parameters: {
+      type: 'object',
+      properties: {
+        index: { type: 'number', description: 'Numeric element index [1..65] from the latest browser snapshot.' },
+      },
+      required: ['index'],
+    },
+  },
+  {
+    name: 'browser_type',
+    description:
+      'Focus an input/search box [index] on the live webpage, type text like a human, optionally press Enter to search/submit, and return the updated page state.',
+    parameters: {
+      type: 'object',
+      properties: {
+        index: { type: 'number', description: 'Numeric input/textarea element index from the latest browser snapshot.' },
+        text: { type: 'string', description: 'Text to type into the field.' },
+        pressEnter: { type: 'boolean', description: 'Press Enter / submit form after typing (default false).' },
+      },
+      required: ['index', 'text'],
+    },
+  },
+  {
+    name: 'browser_scroll',
+    description:
+      'Scroll the live webpage down or up like a human to read more content and reveal additional interactive elements.',
+    parameters: {
+      type: 'object',
+      properties: {
+        direction: { type: 'string', description: 'Scroll direction: down or up.', enum: ['down', 'up'] },
+        pages: { type: 'number', description: 'Viewport heights to scroll (default 0.85).' },
+      },
+      required: ['direction'],
+    },
+  },
+  {
+    name: 'browser_press_key',
+    description: 'Press a keyboard key (Enter, Escape, Tab, ArrowDown, ArrowUp) on the live browser page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Key name (e.g. Enter, Escape, Tab).' },
+      },
+      required: ['key'],
+    },
+  },
+  {
+    name: 'browser_back',
+    description: 'Navigate back to the previous page in the live browser.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_inspect',
+    description:
+      'Inspect the currently open live browser page (URL, title, scroll %, visible text, and numbered interactive elements [1]..[65]).',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'browser_extract',
+    description:
+      'Extract complete live JavaScript-rendered text, headings, and links from the currently open browser page.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
     name: 'browse_url',
     description:
-      'Open and read a live webpage URL inside the WeDoc AI Research Browser so the user can watch live and you can extract verified content.',
+      'Open and read a webpage URL in the WeDoc Research Browser (alias for browser_navigate + extract).',
     parameters: {
       type: 'object',
       properties: {
@@ -298,6 +378,7 @@ export class WedocService {
     private readonly spaceService: SpaceService,
     private readonly skillsService: WedocSkillsService,
     private readonly webResearchService: WedocWebResearchService,
+    private readonly browserBridge: WedocBrowserBridgeService,
   ) {}
 
   async getWorkspaceGraph(userId: string, workspaceId: string) {
@@ -528,20 +609,25 @@ export class WedocService {
   async saveWebPageToWedoc(
     user: User,
     workspaceId: string,
-    params: { url: string; title?: string; spaceSlug?: string },
+    params: { url: string; title?: string; content?: string; spaceSlug?: string },
   ) {
-    const browsed = await this.webResearchService.browseUrl(params.url);
+    const hasLiveContent = Boolean(params.content && params.content.trim().length > 40);
+    const browsed = hasLiveContent ? null : await this.webResearchService.browseUrl(params.url);
     const space = await this.findSpace(user.id, workspaceId, params.spaceSlug);
     if (!space) {
       throw new Error('No accessible Space found in your workspace.');
     }
-    const pageTitle = String(params.title || browsed.title || params.url).trim().slice(0, 140);
+    const finalUrl = browsed?.finalUrl || params.url;
+    const pageTitle = String(params.title || browsed?.title || params.url).trim().slice(0, 140);
+    const bodyText = hasLiveContent
+      ? String(params.content).trim()
+      : browsed?.content || 'Could not extract readable text from this page.';
     const md = [
-      `> Source: [${browsed.finalUrl || params.url}](${browsed.finalUrl || params.url})`,
+      `> Source: [${finalUrl}](${finalUrl})`,
       `> Captured: ${new Date().toLocaleString()}`,
       '',
-      browsed.description ? `**Summary:** ${browsed.description}\n` : '',
-      browsed.content || 'Could not extract readable text from this page.',
+      browsed?.description ? `**Summary:** ${browsed.description}\n` : '',
+      bodyText,
     ]
       .filter(Boolean)
       .join('\n');
@@ -573,6 +659,8 @@ export class WedocService {
     args: Record<string, any>,
     options: {
       allowBrowser: boolean;
+      liveBrowserAvailable: boolean;
+      sessionId: string;
       onEvent?: (ev: WedocAgentStreamEvent) => void;
       visitedUrls: Array<{ url: string; title: string; excerpt?: string }>;
     },
@@ -977,57 +1065,179 @@ export class WedocService {
         };
       }
 
-      if (toolName === 'browse_url') {
+      // Helper for browser-use live Chromium commands
+      const runLiveBrowser = async (
+        action: BrowserUseAction,
+        cmdArgs: Record<string, any>,
+        activityLabel: string,
+      ) => {
         if (!options.allowBrowser) {
           return {
             ok: false,
             summary: 'Browser access is turned off',
             result: {
-              error: 'Live Browser access is disabled. Ask the user to enable Browser Access in the AI panel.',
+              error:
+                'Live Browser access is disabled. Ask the user to enable Browser: On in the AI panel.',
             },
           };
         }
-        const rawUrl = String(args?.url || '').trim();
+
+        const canUseLive =
+          (options.liveBrowserAvailable && Boolean(options.onEvent)) ||
+          this.browserBridge.hasLiveClient();
+
+        if (!canUseLive) {
+          // Graceful headless fallback for navigate / browse_url
+          if ((action === 'navigate' || action === 'extract') && cmdArgs.url) {
+            const page = await this.webResearchService.browseUrl(String(cmdArgs.url));
+            if (page.ok) {
+              options.visitedUrls.push({
+                url: page.finalUrl || page.url,
+                title: page.title || page.url,
+                excerpt: page.excerpt,
+              });
+            }
+            return {
+              ok: page.ok,
+              summary: page.ok
+                ? `Read "${page.title || page.url}"`
+                : page.error || `Failed to load ${cmdArgs.url}`,
+              result: page.ok
+                ? {
+                    url: page.finalUrl,
+                    title: page.title,
+                    content: page.content.slice(0, 6500),
+                    links: page.links.slice(0, 12),
+                  }
+                : { error: page.error },
+            };
+          }
+          return {
+            ok: false,
+            summary: `Live desktop browser unavailable for ${action}`,
+            result: {
+              error:
+                'Interactive clicking/typing requires the WeDoc Desktop live browser panel. Use web_search or browse_url instead.',
+            },
+          };
+        }
+
         options.onEvent?.({
           type: 'browser',
           payload: {
-            action: 'navigate',
-            url: rawUrl,
-            title: `Opening ${rawUrl}`,
+            action: action === 'navigate' ? 'navigate' : 'reading',
+            url: cmdArgs.url,
+            title: activityLabel,
           },
         });
-        const page = await this.webResearchService.browseUrl(rawUrl);
-        if (page.ok) {
+
+        const res = await this.browserBridge.dispatchCommand({
+          sessionId: options.sessionId,
+          action,
+          args: cmdArgs,
+          emitDirect: options.onEvent
+            ? (cmd) => options.onEvent?.({ type: 'browser_command', payload: cmd })
+            : undefined,
+        });
+
+        if (!res.ok) {
+          return {
+            ok: false,
+            summary: res.error || `Browser ${action} failed`,
+            result: { error: res.error || `Browser ${action} failed` },
+          };
+        }
+
+        const snap = res.data || {};
+        if (snap.url && !options.visitedUrls.some((v) => v.url === snap.url)) {
           options.visitedUrls.push({
-            url: page.finalUrl || page.url,
-            title: page.title || page.url,
-            excerpt: page.excerpt,
-          });
-          options.onEvent?.({
-            type: 'browser',
-            payload: {
-              action: 'reading',
-              url: page.finalUrl || page.url,
-              title: page.title || page.url,
-              excerpt: page.excerpt,
-            },
+            url: snap.url,
+            title: snap.title || snap.url,
+            excerpt: String(snap.visibleText || snap.excerpt || '').slice(0, 260),
           });
         }
-        return {
-          ok: page.ok,
-          summary: page.ok
-            ? `Read "${page.title || page.url}"`
-            : page.error || `Failed to load ${rawUrl}`,
-          result: page.ok
-            ? {
-                url: page.finalUrl,
-                title: page.title,
-                description: page.description,
-                content: page.content.slice(0, 6500),
-                links: page.links.slice(0, 10),
-              }
-            : { error: page.error, url: rawUrl },
+
+        // Format compact browser-use element index list for LLM reasoning
+        const formattedElements = Array.isArray(snap.elements)
+          ? snap.elements.slice(0, 55).map((el: any) => {
+              const parts = [`[${el.index}] <${el.tag}`];
+              if (el.type) parts.push(`type=${el.type}`);
+              if (el.role) parts.push(`role=${el.role}`);
+              if (el.placeholder) parts.push(`placeholder="${el.placeholder}"`);
+              if (el.value) parts.push(`value="${el.value}"`);
+              parts.push('>');
+              if (el.text) parts.push(` "${el.text}"`);
+              if (el.href) parts.push(` (${el.href})`);
+              return parts.join('');
+            })
+          : undefined;
+
+        const payloadForLlm: Record<string, any> = {
+          url: snap.url,
+          title: snap.title,
+          scrollPercent: snap.scrollPercent,
+          actionDetails: snap.actionDetails,
+          elements: formattedElements,
+          visibleText: snap.visibleText ? String(snap.visibleText).slice(0, 4800) : undefined,
+          content: snap.content ? String(snap.content).slice(0, 9000) : undefined,
+          links: Array.isArray(snap.links) ? snap.links.slice(0, 15) : undefined,
         };
+
+        if (snap.hasChallengeNotice) {
+          payloadForLlm.humanVerificationRequired =
+            'This website displayed a human verification / CAPTCHA check. Do NOT attempt to bypass it. Pause and tell the user to complete it directly inside the WeDoc Live Browser panel, then continue.';
+        }
+
+        return {
+          ok: true,
+          summary: snap.summary || activityLabel,
+          result: payloadForLlm,
+        };
+      };
+
+      if (toolName === 'browser_navigate' || toolName === 'browse_url') {
+        const rawUrl = String(args?.url || '').trim();
+        const normalizedUrl = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        return runLiveBrowser('navigate', { url: normalizedUrl }, `Opened ${normalizedUrl}`);
+      }
+
+      if (toolName === 'browser_click') {
+        const idx = Number(args?.index);
+        return runLiveBrowser('click', { index: idx }, `Clicked element [${idx}]`);
+      }
+
+      if (toolName === 'browser_type') {
+        const idx = Number(args?.index);
+        const text = String(args?.text || '');
+        const pressEnter = Boolean(args?.pressEnter);
+        return runLiveBrowser(
+          'type',
+          { index: idx, text, pressEnter },
+          `Typed "${text.slice(0, 32)}" into [${idx}]${pressEnter ? ' + Enter' : ''}`,
+        );
+      }
+
+      if (toolName === 'browser_scroll') {
+        const direction = String(args?.direction || 'down').toLowerCase() === 'up' ? 'up' : 'down';
+        const pages = Number(args?.pages) || 0.85;
+        return runLiveBrowser('scroll', { direction, pages }, `Scrolled ${direction}`);
+      }
+
+      if (toolName === 'browser_press_key') {
+        const key = String(args?.key || 'Enter');
+        return runLiveBrowser('press_key', { key }, `Pressed ${key}`);
+      }
+
+      if (toolName === 'browser_back') {
+        return runLiveBrowser('back', {}, 'Navigated back');
+      }
+
+      if (toolName === 'browser_inspect') {
+        return runLiveBrowser('inspect', {}, 'Inspected live webpage');
+      }
+
+      if (toolName === 'browser_extract') {
+        return runLiveBrowser('extract', {}, 'Extracted live webpage content');
       }
 
       return {
@@ -1302,11 +1512,13 @@ export class WedocService {
     workspaceId: string,
     params: {
       prompt: string;
+      sessionId?: string;
       activePageId?: string;
       activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
       useWorkspaceRag?: boolean;
       allowBrowser?: boolean;
+      liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
       config?: WedocAiConfigDto;
@@ -1315,6 +1527,8 @@ export class WedocService {
   ) {
     const onEvent = params.onEvent;
     const allowBrowser = params.allowBrowser !== false;
+    const liveBrowserAvailable = Boolean(params.liveBrowserAvailable);
+    const sessionId = params.sessionId || `sess-${Date.now()}`;
     const enableTools = params.enableTools !== false;
 
     onEvent?.({
@@ -1407,8 +1621,20 @@ export class WedocService {
     });
     const activeSkillsForPrompt = prioritizedSkills.slice(0, 6);
 
+    const browserToolNames = new Set([
+      'web_search',
+      'browse_url',
+      'browser_navigate',
+      'browser_click',
+      'browser_type',
+      'browser_scroll',
+      'browser_press_key',
+      'browser_back',
+      'browser_inspect',
+      'browser_extract',
+    ]);
     const availableTools = enableTools
-      ? AGENT_TOOLS.filter((t) => allowBrowser || (t.name !== 'web_search' && t.name !== 'browse_url'))
+      ? AGENT_TOOLS.filter((t) => allowBrowser || !browserToolNames.has(t.name))
       : [];
 
     const spaceSummary = spaces
@@ -1428,7 +1654,9 @@ export class WedocService {
             'You may call tools via native function calling OR by outputting one or more blocks in this exact format:',
             '<wedoc_tool>{"tool":"tool_name","args":{...}}</wedoc_tool>',
             'Rules:',
-            '- Whenever the user asks you to create a space, create/edit/move/delete a page, create a workspace, or research something online, EXECUTE the tool directly instead of only describing how.',
+            '- Whenever the user asks you to create a space, create/edit/move/delete a page, create a workspace, or browse/research ANY website online, EXECUTE the tools directly instead of only describing how.',
+            '- For live web browsing (browser-use mode): call browser_navigate(url) to open ANY website in the real Chromium browser, inspect the numbered [1]..[65] elements, then use browser_type(index, text, pressEnter), browser_click(index), browser_scroll(direction), and browser_extract() just like a human!',
+            '- If a website displays a sign-in screen or CAPTCHA/human verification check, stop immediately and ask the user to complete it inside the WeDoc Browser panel, then continue.',
             '- When editing an existing page, call read_page first if you do not already have its content in context, then call update_page with clean rich Markdown.',
             '- Never invent tool results; wait for the tool result before summarizing.',
             '- Do not use emojis in your responses or generated pages.',
@@ -1474,7 +1702,7 @@ export class WedocService {
     const actions: WedocAgentActionRecord[] = [];
     const visitedUrls: Array<{ url: string; title: string; excerpt?: string }> = [];
     let finalReply = '';
-    const maxSteps = enableTools ? 6 : 1;
+    const maxSteps = enableTools ? 10 : 1;
 
     for (let step = 0; step < maxSteps; step++) {
       onEvent?.({
@@ -1517,6 +1745,8 @@ export class WedocService {
 
         const execRes = await this.executeAgentTool(user, workspaceId, call.tool, call.args, {
           allowBrowser,
+          liveBrowserAvailable,
+          sessionId,
           onEvent,
           visitedUrls,
         });
