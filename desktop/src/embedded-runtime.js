@@ -396,33 +396,69 @@ class EmbeddedWedocRuntime {
 
     // 2. Start PostgreSQL
     onProgress({ progress: 38, message: "Starting local PostgreSQL database..." });
-    const pgArgs = [
-      "-D",
-      pgDataDir,
-      "-h",
-      "127.0.0.1",
-      "-p",
-      String(pgPort),
-      ...(process.platform === "win32" ? [] : ["-k", pgSocketDir]),
-      "-c",
-      "max_connections=60",
-      "-c",
-      "shared_buffers=64MB",
-    ];
-    this.pgProc = spawn(
-      path.join(paths.pgBinDir, `postgres${paths.exe}`),
-      pgArgs,
-      {
-        env: pgEnv,
-        stdio: ["ignore", "pipe", "pipe"],
-        windowsHide: true,
-      },
-    );
-    this.pgProc.stdout?.on("data", (d) => this._pushLog("pg", d));
-    this.pgProc.stderr?.on("data", (d) => this._pushLog("pg", d));
-    this.pgProc.on("exit", (code) => {
-      this._pushLog("pg", `exited with code ${code}`);
-    });
+    this._pgRunningViaCtl = false;
+    if (process.platform === "win32") {
+      // On Windows, pg_ctl.exe automatically drops elevated Administrator privileges via
+      // CreateRestrictedToken and works identically for both standard MSIX users and Admin users.
+      const pgLogFile = path.join(this.dataRootDir, "postgres.log");
+      const pgCtlBin = path.join(paths.pgBinDir, `pg_ctl${paths.exe}`);
+      try {
+        await runCommandSyncStyle(
+          pgCtlBin,
+          [
+            "-D",
+            pgDataDir,
+            "-l",
+            pgLogFile,
+            "-w",
+            "-t",
+            "25",
+            "-o",
+            `-h 127.0.0.1 -p ${pgPort} -c max_connections=60 -c shared_buffers=64MB`,
+            "start",
+          ],
+          { env: pgEnv },
+        );
+        this._pgRunningViaCtl = true;
+      } catch (err) {
+        let logTail = "";
+        try {
+          if (fs.existsSync(pgLogFile)) {
+            logTail = fs.readFileSync(pgLogFile, "utf8").slice(-2000);
+          }
+        } catch {}
+        throw new Error(`${err.message}${logTail ? `\n${logTail}` : ""}`);
+      }
+    } else {
+      const pgArgs = [
+        "-D",
+        pgDataDir,
+        "-h",
+        "127.0.0.1",
+        "-p",
+        String(pgPort),
+        "-k",
+        pgSocketDir,
+        "-c",
+        "max_connections=60",
+        "-c",
+        "shared_buffers=64MB",
+      ];
+      this.pgProc = spawn(
+        path.join(paths.pgBinDir, `postgres${paths.exe}`),
+        pgArgs,
+        {
+          env: pgEnv,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+        },
+      );
+      this.pgProc.stdout?.on("data", (d) => this._pushLog("pg", d));
+      this.pgProc.stderr?.on("data", (d) => this._pushLog("pg", d));
+      this.pgProc.on("exit", (code) => {
+        this._pushLog("pg", `exited with code ${code}`);
+      });
+    }
 
     await waitForTcp("127.0.0.1", pgPort, 25000);
 
@@ -756,7 +792,7 @@ class EmbeddedWedocRuntime {
     // Clean PostgreSQL fast shutdown: use pg_ctl on Windows (where SIGINT hard-kills) and SIGINT on POSIX
     if (
       process.platform === "win32" &&
-      this.pgProc &&
+      (this._pgRunningViaCtl || this.pgProc) &&
       this._pgBinDir &&
       this._pgDataDir
     ) {
@@ -768,6 +804,7 @@ class EmbeddedWedocRuntime {
           { env: this._pgEnv },
         ).catch(() => {});
       }
+      this._pgRunningViaCtl = false;
     }
     await this._terminateProc(this.pgProc, "SIGINT", 5000);
     this.pgProc = null;

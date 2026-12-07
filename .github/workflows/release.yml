@@ -168,13 +168,21 @@ jobs:
           BIN_DIR="$PWD/desktop/runtime-bins/linux-x64"
           mkdir -p "$BIN_DIR"
 
-          # 1. Embedded PostgreSQL (linux-x64)
-          PG_TMP="$RUNNER_TEMP/pg-linux-x64"
-          rm -rf "$PG_TMP" && mkdir -p "$PG_TMP"
-          (cd "$PG_TMP" && TGZ=$(npm pack @embedded-postgres/linux-x64 --silent | tail -n 1) && tar -xzf "$TGZ")
-          rm -rf "$BIN_DIR/postgres"
-          cp -a "$PG_TMP/package/native" "$BIN_DIR/postgres"
+          # 1. Portable standalone PostgreSQL 17.4 (zero libicu/libreadline/libz distro mismatch) + unaccent & pg_trgm
+          PG_TMP="$RUNNER_TEMP/pg-src-linux"
+          rm -rf "$PG_TMP" "$BIN_DIR/postgres" && mkdir -p "$PG_TMP"
+          curl -fsSL https://ftp.postgresql.org/pub/source/v17.4/postgresql-17.4.tar.gz -o "$PG_TMP/pg.tar.gz"
+          tar -xzf "$PG_TMP/pg.tar.gz" -C "$PG_TMP"
+          cd "$PG_TMP/postgresql-17.4"
+          ./configure --prefix="$BIN_DIR/postgres" --without-icu --without-readline --without-zlib
+          make -j"$(nproc)"
+          make install
+          make -C contrib/unaccent install
+          make -C contrib/pg_trgm install
+          rm -rf "$BIN_DIR/postgres/include" "$BIN_DIR/postgres/share/doc" "$BIN_DIR/postgres/share/man"
           chmod +x "$BIN_DIR/postgres/bin/"*
+          ldd "$BIN_DIR/postgres/bin/postgres" || true
+          cd "$GITHUB_WORKSPACE"
 
           # 2. Standalone Redis 7.4.2 (MALLOC=libc avoids missing distro libjemalloc in AppImage)
           REDIS_TMP="$RUNNER_TEMP/redis-src"
