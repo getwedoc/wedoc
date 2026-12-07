@@ -48,6 +48,7 @@ import {
   loadAiConfig,
   saveAiConfig,
   sendBrowserCommandResult,
+  streamDeepWebResearch,
   streamWedocAiChat,
   WedocAgentAction,
   WedocAiConfig,
@@ -105,6 +106,7 @@ const MCP_TOOLS_LIST = [
   { name: "move_page", desc: "Move a page into another Space" },
   { name: "delete_page", desc: "Soft-delete a page to Trash" },
   { name: "get_knowledge_graph", desc: "Nodes, links & parent hierarchy" },
+  { name: "deep_web_research", desc: "Autonomous browser-use deep web research" },
   { name: "web_search", desc: "Live web research search engine" },
   { name: "browser_navigate", desc: "Open ANY live website in Chromium" },
   { name: "browser_click", desc: "Click indexed element [1..N] like a human" },
@@ -166,6 +168,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   // Live Research Browser state
   const [browserOpen, setBrowserOpen] = useState(false);
   const [allowBrowser, setAllowBrowser] = useState(true);
+  const [deepResearchMode, setDeepResearchMode] = useState(false);
   const [mobilePane, setMobilePane] = useState<"ai" | "browser">("ai");
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1360,
@@ -451,7 +454,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       abortRef.current = null;
     }
     setSending(false);
-    setBrowserState((prev) => ({ ...prev, aiActive: false, aiActivityLabel: "" }));
+    setBrowserState((prev) => ({
+      ...prev,
+      aiActive: false,
+      aiActivityLabel: "",
+      liveFrame: null,
+    }));
   };
 
   const executeClientAction = async (
@@ -473,6 +481,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const handleSend = async (
     textOverride?: string,
     extraBrowserCtx?: { url: string; title: string; content: string },
+    forceDeepResearch = false,
   ) => {
     const clean = (textOverride ?? prompt).trim();
     if (!clean || sending) return;
@@ -489,11 +498,122 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     pinnedToBottomRef.current = true;
     setMessages((prev) => [...prev, { role: "user", content: clean }]);
     setLiveActions([]);
-    setLiveStatusText("Analyzing request...");
+    setLiveStatusText(
+      forceDeepResearch || deepResearchMode
+        ? "Launching WeDoc Deep Research Browser..."
+        : "Analyzing request...",
+    );
     setSending(true);
 
     const controller = new AbortController();
     abortRef.current = controller;
+
+    // Direct WeDoc Deep Research mode (powered by cloned browser-use 1.0 core + local/BYOK models)
+    if (forceDeepResearch || deepResearchMode) {
+      setBrowserOpen(true);
+      setBrowserState((prev) => ({
+        ...prev,
+        aiActive: true,
+        aiActivityLabel: "Launching WeDoc Deep Research...",
+        liveFrame: null,
+      }));
+      let doneHandled = false;
+      try {
+        await streamDeepWebResearch(
+          {
+            task: clean,
+            startUrl: bCtx?.url || undefined,
+            maxSteps: 14,
+            config: cfg,
+          },
+          {
+            onStatus: (msg) => {
+              setLiveStatusText(msg);
+              setBrowserState((prev) => ({ ...prev, aiActivityLabel: msg }));
+            },
+            onLog: (msg) => {
+              setLiveStatusText(msg);
+              setBrowserState((prev) => ({ ...prev, aiActivityLabel: msg }));
+            },
+            onFrame: (frame) => {
+              setBrowserState((prev) => {
+                const nextVisited =
+                  frame.url && /^https?:\/\//i.test(frame.url)
+                    ? [
+                        ...prev.visited.filter((v) => v.url !== frame.url),
+                        { url: frame.url, title: frame.title || frame.url },
+                      ].slice(-10)
+                    : prev.visited;
+                return {
+                  ...prev,
+                  url: frame.url || prev.url,
+                  title: frame.title || prev.title,
+                  aiActive: true,
+                  liveFrame: frame.image || prev.liveFrame,
+                  visited: nextVisited,
+                };
+              });
+            },
+            onDone: (res) => {
+              doneHandled = true;
+              setMessages((prev) => [
+                ...prev,
+                {
+                  role: "assistant",
+                  content: res.finalResult || "Deep research completed.",
+                  visitedUrls: res.visitedUrls || [],
+                  actions: [
+                    {
+                      id: `dr-${Date.now()}`,
+                      tool: "deep_web_research",
+                      ok: true,
+                      summary: `Deep Research finished in ${res.steps || 1} steps (${res.durationSeconds || 0}s)`,
+                    },
+                  ],
+                },
+              ]);
+            },
+            onError: (errMsg) => {
+              doneHandled = true;
+              setMessages((prev) => [
+                ...prev,
+                { role: "error", content: errMsg || "Deep research failed." },
+              ]);
+            },
+          },
+          controller.signal,
+        );
+        if (!doneHandled && !controller.signal.aborted) {
+          setMessages((prev) => [
+            ...prev,
+            { role: "error", content: "Deep research stream closed before finishing." },
+          ]);
+        }
+      } catch (err: any) {
+        if (err?.name === "AbortError" || controller.signal.aborted) {
+          setMessages((prev) => [
+            ...prev,
+            { role: "assistant", content: "Deep research stopped." },
+          ]);
+        } else {
+          setMessages((prev) => [
+            ...prev,
+            { role: "error", content: err?.message || "Deep research failed." },
+          ]);
+        }
+      } finally {
+        abortRef.current = null;
+        setSending(false);
+        setLiveStatusText("");
+        setBrowserState((prev) => ({
+          ...prev,
+          aiActive: false,
+          aiActivityLabel: "",
+          liveFrame: null,
+        }));
+      }
+      return;
+    }
 
     let finished = false;
     const accumulatedActions: WedocAgentAction[] = [];
@@ -518,6 +638,29 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           },
           onBrowserCommand: (cmd) => {
             runBrowserBridgeCommand(cmd);
+          },
+          onBrowserFrame: (frame) => {
+            setBrowserOpen(true);
+            setBrowserState((prev) => ({
+              ...prev,
+              url: frame.url || prev.url,
+              title: frame.title || prev.title,
+              aiActive: true,
+              liveFrame: frame.image || prev.liveFrame,
+              visited:
+                frame.url && /^https?:\/\//i.test(frame.url)
+                  ? [
+                      ...prev.visited.filter((v) => v.url !== frame.url),
+                      { url: frame.url, title: frame.title || frame.url },
+                    ].slice(-10)
+                  : prev.visited,
+            }));
+          },
+          onBrowserLog: (log) => {
+            if (log?.message) {
+              setLiveStatusText(log.message);
+              setBrowserState((prev) => ({ ...prev, aiActivityLabel: log.message }));
+            }
           },
           onBrowser: (b) => {
             // Auto-open the Live Research Browser whenever AI navigates or searches!
@@ -610,7 +753,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       setSending(false);
       setLiveActions([]);
       setLiveStatusText("");
-      setBrowserState((prev) => ({ ...prev, aiActive: false, aiActivityLabel: "" }));
+      setBrowserState((prev) => ({
+        ...prev,
+        aiActive: false,
+        aiActivityLabel: "",
+        liveFrame: null,
+      }));
     }
   };
 
@@ -1400,6 +1548,20 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                         >
                           {allowBrowser ? "Browser: On" : "Browser: Off"}
                         </Button>
+                        <Tooltip
+                          label="Autonomous Deep Research browser agent (works with local Ollama & cloud models)"
+                          withArrow
+                        >
+                          <Button
+                            size="compact-xs"
+                            radius="xl"
+                            variant={deepResearchMode ? "filled" : "default"}
+                            leftSection={<IconBolt size={11} />}
+                            onClick={() => setDeepResearchMode((prev) => !prev)}
+                          >
+                            {deepResearchMode ? "Deep Research: On" : "Deep Research"}
+                          </Button>
+                        </Tooltip>
                         <Tooltip label="Manage & import AI Skills in Settings" withArrow>
                           <Button
                             size="compact-xs"

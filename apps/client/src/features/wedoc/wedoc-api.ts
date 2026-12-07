@@ -193,6 +193,8 @@ export interface WedocStreamHandlers {
     excerpt?: string;
   }) => void;
   onBrowserCommand?: (cmd: BrowserBridgeCommand) => void;
+  onBrowserFrame?: (data: { url?: string; title?: string; image?: string }) => void;
+  onBrowserLog?: (data: { message: string }) => void;
   onToolStart?: (data: WedocAgentAction) => void;
   onToolResult?: (data: WedocAgentAction) => void;
   onDone?: (data: {
@@ -262,6 +264,8 @@ export async function streamWedocAiChat(
     if (eventName === "status") handlers.onStatus?.(parsed);
     else if (eventName === "browser") handlers.onBrowser?.(parsed);
     else if (eventName === "browser_command") handlers.onBrowserCommand?.(parsed);
+    else if (eventName === "browser_frame") handlers.onBrowserFrame?.(parsed);
+    else if (eventName === "browser_log") handlers.onBrowserLog?.(parsed);
     else if (eventName === "tool_start") handlers.onToolStart?.({ ...parsed, status: "running" });
     else if (eventName === "tool_result")
       handlers.onToolResult?.({ ...parsed, status: parsed.ok ? "done" : "error" });
@@ -296,6 +300,94 @@ export async function browserSearch(
 export async function browserFetch(url: string): Promise<BrowsedPageResult> {
   const res = await api.post("/wedoc/browser/fetch", { url });
   return res.data;
+}
+
+export async function fetchBrowserUseStatus(): Promise<{
+  ok: boolean;
+  ready: boolean;
+  version?: string;
+  python?: string;
+  chromeAvailable?: boolean;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/browser-use/status", {});
+  return res.data;
+}
+
+export async function streamDeepWebResearch(
+  payload: {
+    task: string;
+    startUrl?: string;
+    maxSteps?: number;
+    config: WedocAiConfig;
+  },
+  handlers: {
+    onStatus?: (message: string) => void;
+    onLog?: (message: string) => void;
+    onFrame?: (frame: { url?: string; title?: string; image?: string }) => void;
+    onDone?: (res: {
+      ok: boolean;
+      finalResult: string;
+      steps?: number;
+      durationSeconds?: number;
+      visitedUrls?: Array<{ url: string; title: string }>;
+    }) => void;
+    onError?: (error: string) => void;
+  },
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/wedoc/browser-use/run-stream", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => "");
+    handlers.onError?.(errText || `HTTP ${res.status}`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) eventName = line.slice(6).trim();
+      else if (line.startsWith("data:")) dataLines.push(line.slice(5).trim());
+    }
+    if (!dataLines.length) return;
+    let parsed: any;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+    if (eventName === "status") handlers.onStatus?.(parsed.message || "");
+    else if (eventName === "log") handlers.onLog?.(parsed.message || "");
+    else if (eventName === "frame") handlers.onFrame?.(parsed);
+    else if (eventName === "done") handlers.onDone?.(parsed);
+    else if (eventName === "error") handlers.onError?.(parsed.error || "Deep research failed.");
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIdx: number;
+    while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, sepIdx).trim();
+      buffer = buffer.slice(sepIdx + 2);
+      if (block) processBlock(block);
+    }
+  }
+  if (buffer.trim()) processBlock(buffer.trim());
 }
 
 export async function sendBrowserCommandResult(payload: {

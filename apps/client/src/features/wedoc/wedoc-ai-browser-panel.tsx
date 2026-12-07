@@ -57,6 +57,7 @@ export interface BrowserResearchState {
   title: string;
   aiActive: boolean;
   aiActivityLabel: string;
+  liveFrame?: string | null;
   visited: Array<{ url: string; title: string }>;
 }
 
@@ -626,7 +627,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
               <IconGlobe size={15} />
               <Text size="xs" fw={700} truncate>
-                WeDoc Browser-Use
+                WeDoc Research Browser
               </Text>
               {state.aiActive ? (
                 <Badge
@@ -644,7 +645,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                     />
                   }
                 >
-                  AI Controlling
+                  {state.liveFrame ? "Deep Research Live" : "AI Controlling"}
                 </Badge>
               ) : (
                 <Badge size="xs" radius="xl" variant="default">
@@ -844,7 +845,33 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             transition: "box-shadow 0.25s ease",
           }}
         >
-          {hasElectronWebview && !readerMode ? (
+          {/* Live Stream Viewport when WeDoc Deep Research (browser-use) is actively driving headless Chromium */}
+          {state.aiActive && state.liveFrame ? (
+            <Box
+              style={{
+                flex: "1 1 0%",
+                minHeight: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                background: isDark ? "#08080a" : "#f4f4f6",
+                overflow: "hidden",
+                padding: 8,
+              }}
+            >
+              <img
+                src={state.liveFrame}
+                alt={state.title || "WeDoc Deep Research live browser view"}
+                style={{
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "contain",
+                  borderRadius: 12,
+                  boxShadow: "0 12px 32px rgba(0, 0, 0, 0.25)",
+                }}
+              />
+            </Box>
+          ) : hasElectronWebview && !readerMode ? (
             React.createElement("webview", {
               ref: webviewRef,
               src: state.url || "https://en.wikipedia.org",

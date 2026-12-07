@@ -49,3 +49,6 @@ desktop/runtime
 desktop/runtime-bins
 desktop/assets/*.mp4
 desktop/assets/*.mov
+packages/wedoc-browser-use/.venv
+packages/wedoc-browser-use/**/__pycache__
+*.pyc

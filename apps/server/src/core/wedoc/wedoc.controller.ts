@@ -8,6 +8,7 @@ import { User, Workspace } from '@docmost/db/types/entity.types';
 import { WedocAiConfigDto, WedocService } from './wedoc.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
+import { WedocBrowserUseService } from './wedoc-browser-use.service';
 import {
   BrowserBridgeResult,
   BrowserUseAction,
@@ -22,6 +23,7 @@ export class WedocController {
     private readonly skillsService: WedocSkillsService,
     private readonly webResearchService: WedocWebResearchService,
     private readonly browserBridge: WedocBrowserBridgeService,
+    private readonly browserUseService: WedocBrowserUseService,
   ) {}
 
   @HttpCode(HttpStatus.OK)
@@ -192,6 +194,97 @@ export class WedocController {
   }
 
   // Live Research Browser endpoints
+  @HttpCode(HttpStatus.OK)
+  @Post('browser-use/status')
+  async browserUseStatus() {
+    return this.browserUseService.getStatus();
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('browser-use/run')
+  async browserUseRun(
+    @Body()
+    body: {
+      task: string;
+      startUrl?: string;
+      maxSteps?: number;
+      timeoutSeconds?: number;
+      config?: WedocAiConfigDto;
+    },
+  ) {
+    const enabledSkills = this.skillsService.getEnabledSkills();
+    const skillsContext = enabledSkills
+      .slice(0, 4)
+      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 600)}`)
+      .join('\n\n');
+    return this.browserUseService.runDeepResearch({
+      task: body?.task || '',
+      startUrl: body?.startUrl,
+      maxSteps: body?.maxSteps,
+      timeoutSeconds: body?.timeoutSeconds,
+      config: body?.config,
+      skillsContext,
+    });
+  }
+
+  @Post('browser-use/run-stream')
+  async browserUseRunStream(
+    @Body()
+    body: {
+      task: string;
+      startUrl?: string;
+      maxSteps?: number;
+      timeoutSeconds?: number;
+      config?: WedocAiConfigDto;
+    },
+    @Res() res: FastifyReply,
+  ) {
+    res.hijack();
+    res.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+      'X-Accel-Buffering': 'no',
+    });
+
+    const controller = new AbortController();
+    res.raw.on('close', () => controller.abort());
+
+    const sendEvt = (eventName: string, data: any) => {
+      if (res.raw.writableEnded) return;
+      try {
+        res.raw.write(`event: ${eventName}\ndata: ${JSON.stringify(data)}\n\n`);
+      } catch {}
+    };
+
+    const enabledSkills = this.skillsService.getEnabledSkills();
+    const skillsContext = enabledSkills
+      .slice(0, 4)
+      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 600)}`)
+      .join('\n\n');
+
+    try {
+      await this.browserUseService.runDeepResearch(
+        {
+          task: body?.task || '',
+          startUrl: body?.startUrl,
+          maxSteps: body?.maxSteps,
+          timeoutSeconds: body?.timeoutSeconds,
+          config: body?.config,
+          skillsContext,
+        },
+        (ev) => sendEvt(ev.event, ev),
+        controller.signal,
+      );
+    } catch (err: any) {
+      sendEvt('error', { error: err?.message || 'Deep research stream failed.' });
+    } finally {
+      if (!res.raw.writableEnded) {
+        res.raw.end();
+      }
+    }
+  }
+
   @HttpCode(HttpStatus.OK)
   @Post('browser/search')
   async browserSearch(@Body() body: { query: string; maxResults?: number }) {

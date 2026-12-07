@@ -61,6 +61,7 @@ const MCP_TOOLS = [
   { name: "move_page", desc: "Moves an existing page into a different Space." },
   { name: "delete_page", desc: "Soft-deletes a page into Trash (recoverable)." },
   { name: "get_knowledge_graph", desc: "Returns workspace nodes, explicit backlinks, and parent links." },
+  { name: "deep_web_research", desc: "Runs autonomous browser-use Chromium deep web research with local or cloud models." },
   { name: "web_search", desc: "Runs live web search for up-to-date research sources and docs." },
   { name: "browser_navigate", desc: "Opens ANY live website inside WeDoc's Chromium browser and indexes elements [1..65]." },
   { name: "browser_click", desc: "Clicks an indexed element [1..65] on the live webpage with animated AI cursor." },

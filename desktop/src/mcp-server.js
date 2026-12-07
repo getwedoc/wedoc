@@ -386,6 +386,20 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "deep_web_research",
+    description:
+      "Run the embedded browser-use autonomous Chromium research agent (works with local Ollama or BYOK models) to browse multiple websites and return a full cited research report.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string", description: "Detailed deep research prompt." },
+        startUrl: { type: "string", description: "Optional starting URL." },
+        maxSteps: { type: "number", description: "Max browser steps (default 12)." },
+      },
+      required: ["task"],
+    },
+  },
+  {
     name: "web_search",
     description: "Search the live web for up-to-date information, documentation, and research sources.",
     inputSchema: {
@@ -525,6 +539,22 @@ async function handleToolCall(name, args = {}) {
       workspace: entry,
       note: "Workspace registered in WeDoc. Open the Workspaces switcher in WeDoc.app to switch into it anytime.",
     };
+  }
+
+  if (name === "deep_web_research") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser-use/run",
+      {
+        task: args.task,
+        startUrl: args.startUrl,
+        maxSteps: args.maxSteps || 12,
+      },
+      cookie,
+    );
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
   }
 
   if (name === "web_search") {

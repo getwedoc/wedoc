@@ -8,6 +8,7 @@ import * as QRCode from 'qrcode';
 import { PageService } from '../page/services/page.service';
 import { SpaceService } from '../space/services/space.service';
 import { WedocBrowserBridgeService, BrowserUseAction } from './wedoc-browser-bridge.service';
+import { WedocBrowserUseService } from './wedoc-browser-use.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
 
@@ -41,7 +42,16 @@ export interface WedocAgentActionRecord {
 }
 
 export interface WedocAgentStreamEvent {
-  type: 'status' | 'browser' | 'browser_command' | 'tool_start' | 'tool_result' | 'done' | 'error';
+  type:
+    | 'status'
+    | 'browser'
+    | 'browser_command'
+    | 'browser_frame'
+    | 'browser_log'
+    | 'tool_start'
+    | 'tool_result'
+    | 'done'
+    | 'error';
   payload: Record<string, any>;
 }
 
@@ -226,6 +236,29 @@ const AGENT_TOOLS: AgentToolSchema[] = [
     },
   },
   {
+    name: 'deep_web_research',
+    description:
+      'Launch the autonomous WeDoc browser-use Chromium research agent to deeply browse multiple live websites, click links, read papers/docs/tables, and return a comprehensive verified research report with sources (works with local Ollama & cloud models).',
+    parameters: {
+      type: 'object',
+      properties: {
+        task: {
+          type: 'string',
+          description: 'Detailed research goal or question for the autonomous browser agent.',
+        },
+        startUrl: {
+          type: 'string',
+          description: 'Optional starting https:// URL.',
+        },
+        maxSteps: {
+          type: 'number',
+          description: 'Maximum browser steps (default 12).',
+        },
+      },
+      required: ['task'],
+    },
+  },
+  {
     name: 'web_search',
     description:
       'Search the live web using open search APIs (Wikipedia, academic OpenAlex papers, web articles) to discover URLs to inspect.',
@@ -379,6 +412,7 @@ export class WedocService {
     private readonly skillsService: WedocSkillsService,
     private readonly webResearchService: WedocWebResearchService,
     private readonly browserBridge: WedocBrowserBridgeService,
+    private readonly browserUseService: WedocBrowserUseService,
   ) {}
 
   async getWorkspaceGraph(userId: string, workspaceId: string) {
@@ -661,6 +695,8 @@ export class WedocService {
       allowBrowser: boolean;
       liveBrowserAvailable: boolean;
       sessionId: string;
+      config: WedocAiConfigDto;
+      skillsContext: string;
       onEvent?: (ev: WedocAgentStreamEvent) => void;
       visitedUrls: Array<{ url: string; title: string; excerpt?: string }>;
     },
@@ -1032,6 +1068,68 @@ export class WedocService {
             parentDir: parentDir || 'default WeDoc Workspaces folder',
             switchImmediately,
           },
+        };
+      }
+
+      if (toolName === 'deep_web_research') {
+        if (!options.allowBrowser) {
+          return {
+            ok: false,
+            summary: 'Browser access is turned off',
+            result: {
+              error: 'Live Browser access is disabled. Ask the user to turn Browser: On in the AI panel.',
+            },
+          };
+        }
+        const researchTask = String(args?.task || '').trim();
+        if (!researchTask) {
+          return { ok: false, summary: 'Research task is required', result: { error: 'Missing task' } };
+        }
+        options.onEvent?.({
+          type: 'browser',
+          payload: {
+            action: 'reading',
+            url: args?.startUrl || undefined,
+            title: `Deep Research: ${researchTask.slice(0, 60)}`,
+          },
+        });
+        const runRes = await this.browserUseService.runDeepResearch(
+          {
+            task: researchTask,
+            startUrl: args?.startUrl ? String(args.startUrl) : undefined,
+            maxSteps: Number(args?.maxSteps) || 12,
+            config: options.config,
+            skillsContext: options.skillsContext,
+          },
+          (ev) => {
+            if (ev.event === 'frame') {
+              options.onEvent?.({ type: 'browser_frame', payload: ev });
+            } else if (ev.event === 'log' || ev.event === 'status') {
+              options.onEvent?.({
+                type: 'browser_log',
+                payload: { message: ev.message || '' },
+              });
+            }
+          },
+        );
+        for (const v of runRes.visitedUrls || []) {
+          if (v.url && !options.visitedUrls.some((x) => x.url === v.url)) {
+            options.visitedUrls.push({ url: v.url, title: v.title || v.url });
+          }
+        }
+        return {
+          ok: runRes.ok,
+          summary: runRes.ok
+            ? `Deep research completed (${runRes.steps || 1} steps, ${(runRes.visitedUrls || []).length} sources)`
+            : runRes.error || 'Deep research failed',
+          result: runRes.ok
+            ? {
+                finalResult: String(runRes.finalResult || '').slice(0, 10000),
+                steps: runRes.steps,
+                durationSeconds: runRes.durationSeconds,
+                visitedUrls: runRes.visitedUrls || [],
+              }
+            : { error: runRes.error, visitedUrls: runRes.visitedUrls || [] },
         };
       }
 
@@ -1622,6 +1720,7 @@ export class WedocService {
     const activeSkillsForPrompt = prioritizedSkills.slice(0, 6);
 
     const browserToolNames = new Set([
+      'deep_web_research',
       'web_search',
       'browse_url',
       'browser_navigate',
@@ -1747,6 +1846,8 @@ export class WedocService {
           allowBrowser,
           liveBrowserAvailable,
           sessionId,
+          config: cfg,
+          skillsContext: skillsInstructions,
           onEvent,
           visitedUrls,
         });

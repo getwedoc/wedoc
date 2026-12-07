@@ -1,0 +1,409 @@
+#!/usr/bin/env python3
+"""
+WeDoc Deep Research Browser Runner (powered by browser-use 1.0 core, MIT).
+
+Runs real autonomous browser-use research locally using the user's configured
+WeDoc AI provider (free local Ollama, LM Studio, Gemini, Claude, or OpenAI)
+and streams live headless Chromium viewport frames, URLs, and step progress as
+clean NDJSON directly into WeDoc's Benji frosted-glass panel UI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import json
+import logging
+import os
+import re
+import signal
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any
+
+# Strictly disable third-party telemetry, banners, and cloud update pings
+os.environ["ANONYMIZED_TELEMETRY"] = "false"
+os.environ["BROWSER_USE_TELEMETRY"] = "false"
+os.environ["DO_NOT_TRACK"] = "1"
+os.environ["PYDANTIC_AI_NO_BANNER"] = "1"
+os.environ["BROWSER_USE_SETUP_LOGGING"] = "false"
+
+# Pin short 0700 runtime dirs in /tmp so macOS 103-byte AF_UNIX socket limit is never hit
+_uid = os.getuid() if hasattr(os, "getuid") else 0
+_rt_dir = Path(tempfile.gettempdir()) / f"wedoc-bu-rt-{_uid}"
+_tmp_dir = Path(tempfile.gettempdir()) / f"wedoc-bu-tmp-{_uid}"
+for _d in (_rt_dir, _tmp_dir):
+    _d.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        os.chmod(_d, 0o700)
+    except OSError:
+        pass
+os.environ["BH_RUNTIME_DIR"] = str(_rt_dir)
+os.environ["BH_TMP_DIR"] = str(_tmp_dir)
+
+# Ensure local cloned package takes precedence
+_PKG_ROOT = Path(__file__).resolve().parent
+if str(_PKG_ROOT) not in sys.path:
+    sys.path.insert(0, str(_PKG_ROOT))
+
+
+def emit(event: str, payload: dict[str, Any]) -> None:
+    """Write one structured NDJSON event to stdout for WeDoc Server SSE streaming."""
+    try:
+        line = json.dumps({"event": event, **payload}, ensure_ascii=False)
+        sys.stdout.write(line + "\n")
+        sys.stdout.flush()
+    except Exception:
+        pass
+
+
+def clean_branding(text: str) -> str:
+    """Keep all UI log messages cleanly phrased for WeDoc."""
+    s = str(text or "").strip()
+    s = re.sub(r"\bbrowser-use\b", "WeDoc Research", s, flags=re.I)
+    s = re.sub(r"\bBrowser Use\b", "WeDoc Research", s, flags=re.I)
+    return s
+
+
+def is_ollama_vision_model(model_name: str) -> bool:
+    low = (model_name or "").lower()
+    vision_hints = (
+        "vision",
+        "llava",
+        "vl",
+        "minicpm-v",
+        "pixtral",
+        "moondream",
+        "bakllava",
+        "gemma3",
+        "gemma-3",
+        "llama4",
+        "qwen2.5vl",
+        "qwen3-vl",
+        "mistral-small3.1",
+    )
+    return any(h in low for h in vision_hints)
+
+
+def find_local_chrome() -> str | None:
+    candidates = [
+        os.environ.get("WEDOC_CHROME_PATH", ""),
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+        "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+        "/usr/bin/google-chrome",
+        "/usr/bin/chromium",
+        "/usr/bin/chromium-browser",
+    ]
+    for p in candidates:
+        if p and Path(p).is_file():
+            return p
+    # Check cached Playwright Chromium if installed
+    pw_cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+    if pw_cache.is_dir():
+        for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium"), reverse=True):
+            if match.is_file():
+                return str(match)
+        for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"), reverse=True):
+            if match.is_file():
+                return str(match)
+    return None
+
+
+class WedocLogHandler(logging.Handler):
+    """Forwards browser-use step logs cleanly to WeDoc's Benji UI."""
+
+    def emit(self, record: logging.LogRecord) -> None:
+        try:
+            msg = clean_branding(record.getMessage())
+            if not msg:
+                return
+            if record.levelno >= logging.ERROR:
+                emit("log", {"level": "error", "message": msg[:400]})
+            elif record.levelno >= logging.INFO:
+                emit("log", {"level": "info", "message": msg[:400]})
+        except Exception:
+            pass
+
+
+def build_llm(cfg: dict[str, Any]) -> tuple[Any, bool]:
+    """Build the Browser Use 1.0 LLM instance from WeDoc's provider config.
+    Returns (llm, use_vision).
+    """
+    from browser_use.llm import ChatAnthropic, ChatGoogle, ChatOpenAI
+
+    provider = str(cfg.get("provider") or "ollama").lower()
+
+    if provider == "ollama":
+        base = str(cfg.get("ollamaUrl") or "http://localhost:11434").rstrip("/")
+        if not base.endswith("/v1"):
+            base = f"{base}/v1"
+        model = str(cfg.get("ollamaModel") or "llama3.2").strip()
+        llm = ChatOpenAI(model=model, base_url=base, api_key="ollama")
+        return llm, is_ollama_vision_model(model)
+
+    if provider == "gemini":
+        api_key = str(cfg.get("geminiApiKey") or os.environ.get("GEMINI_API_KEY") or "").strip()
+        if not api_key:
+            raise ValueError("Gemini API key is missing. Add it in WeDoc AI Providers settings.")
+        model = str(cfg.get("geminiModel") or "gemini-2.5-flash").strip()
+        return ChatGoogle(model=model, api_key=api_key), True
+
+    if provider == "anthropic":
+        api_key = str(cfg.get("anthropicApiKey") or os.environ.get("ANTHROPIC_API_KEY") or "").strip()
+        if not api_key:
+            raise ValueError("Anthropic API key is missing. Add it in WeDoc AI Providers settings.")
+        model = str(cfg.get("anthropicModel") or "claude-sonnet-4-5-20250929").strip()
+        return ChatAnthropic(model=model, api_key=api_key), True
+
+    # OpenAI / LM Studio / OpenAI-compatible
+    base = str(cfg.get("openaiBaseUrl") or "https://api.openai.com/v1").rstrip("/")
+    api_key = str(cfg.get("openaiApiKey") or os.environ.get("OPENAI_API_KEY") or "local").strip()
+    model = str(cfg.get("openaiModel") or "gpt-4o-mini").strip()
+    is_local = "localhost" in base or "127.0.0.1" in base
+    use_vision = (not is_local) or is_ollama_vision_model(model)
+    return ChatOpenAI(model=model, base_url=base, api_key=api_key), use_vision
+
+
+def capture_live_state(browser: Any) -> dict[str, Any] | None:
+    """Capture current URL, title, and compressed JPEG screenshot directly via CDP."""
+    from browser_use.browser.browser import _daemon_request
+
+    if not getattr(browser, "name", None):
+        return None
+    try:
+        name = browser._daemon_name()
+        meta_eval = _daemon_request(
+            name,
+            {
+                "method": "Runtime.evaluate",
+                "params": {
+                    "expression": "JSON.stringify({url: location.href, title: document.title || location.hostname})",
+                    "returnByValue": True,
+                },
+                "session_id": None,
+            },
+            timeout=2.2,
+        )
+        raw_val = meta_eval.get("result", {}).get("result", {}).get("value")
+        meta = json.loads(raw_val) if isinstance(raw_val, str) else {}
+        url = str(meta.get("url") or "")
+        title = str(meta.get("title") or "")
+
+        shot_res = _daemon_request(
+            name,
+            {
+                "method": "Page.captureScreenshot",
+                "params": {"format": "jpeg", "quality": 60},
+                "session_id": None,
+            },
+            timeout=2.8,
+        )
+        b64 = shot_res.get("result", {}).get("data")
+        if not b64 and not url:
+            return None
+        return {
+            "url": url,
+            "title": title,
+            "image": f"data:image/jpeg;base64,{b64}" if b64 else None,
+        }
+    except Exception:
+        return None
+
+
+async def run_research_task(req: dict[str, Any]) -> None:
+    from browser_use import Agent, Browser
+
+    task = str(req.get("task") or "").strip()
+    if not task:
+        emit("error", {"error": "Research task is empty."})
+        return
+
+    cfg = req.get("config") or {}
+    max_steps = max(2, min(35, int(req.get("maxSteps") or 14)))
+    timeout_s = max(20, min(600, int(req.get("timeoutSeconds") or 240)))
+    skills_context = str(req.get("skillsContext") or "").strip()
+    start_url = str(req.get("startUrl") or "").strip()
+
+    # Configure clean logger forwarding
+    bu_logger = logging.getLogger("browser_use")
+    bu_logger.handlers.clear()
+    bu_logger.addHandler(WedocLogHandler())
+    bu_logger.setLevel(logging.INFO)
+    bu_logger.propagate = False
+
+    emit("status", {"stage": "starting", "message": "Launching WeDoc Deep Research Browser..."})
+
+    chrome_path = find_local_chrome()
+    browser = Browser(
+        "chromium",
+        headless=True,
+        executable_path=chrome_path,
+        captcha_solver=False,
+    )
+
+    llm, use_vision = build_llm(cfg)
+
+    full_task = task
+    if start_url and start_url.startswith(("http://", "https://")):
+        full_task = f"Start by opening {start_url}.\n\n{task}"
+
+    extend_prompt = "\n".join(
+        part
+        for part in [
+            "You are WeDoc Deep Research running inside WeDoc Desktop.",
+            "Browse real websites thoroughly like a human researcher: open pages, click links, read tables and articles, cross-verify facts, and include full clickable source URLs in your final report.",
+            "Never attempt to bypass or solve CAPTCHAs or human verification gates; if blocked, report the block cleanly and use another authoritative source.",
+            "Respond in clean, well-structured Markdown with zero emojis.",
+            f"\n--- ACTIVE WEDOC SKILLS ---\n{skills_context[:2500]}" if skills_context else "",
+        ]
+        if part
+    )
+
+    agent = Agent(
+        task=full_task,
+        llm=llm,
+        browser=browser,
+        use_vision=use_vision,
+        highlight_actions=True,
+        judge=False,
+        extend_system_message=extend_prompt,
+    )
+
+    visited_urls: list[dict[str, str]] = []
+    seen_urls: set[str] = set()
+    stop_stream = asyncio.Event()
+
+    async def frame_streamer() -> None:
+        while not stop_stream.is_set():
+            try:
+                snap = await asyncio.to_thread(capture_live_state, browser)
+                if snap:
+                    url = snap.get("url") or ""
+                    title = snap.get("title") or url
+                    if url.startswith(("http://", "https://")) and url not in seen_urls:
+                        seen_urls.add(url)
+                        visited_urls.append({"url": url, "title": title})
+                    emit("frame", snap)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop_stream.wait(), timeout=1.15)
+            except asyncio.TimeoutError:
+                pass
+
+    streamer_task = asyncio.create_task(frame_streamer())
+
+    try:
+        emit(
+            "status",
+            {
+                "stage": "running",
+                "message": f"Researching with {cfg.get('provider', 'ollama')} ({'vision' if use_vision else 'DOM/text'} mode)...",
+            },
+        )
+        result = await agent.run(max_steps=max_steps, timeout=timeout_s)
+        # Capture one final frame before closing browser
+        final_snap = await asyncio.to_thread(capture_live_state, browser)
+        if final_snap:
+            emit("frame", final_snap)
+
+        final_text = result.final_result() or (str(result.partial) if result.partial else "") or ""
+        if result.status == "error" and not final_text:
+            emit(
+                "error",
+                {
+                    "error": clean_branding(result.error or "Deep research run failed."),
+                    "visitedUrls": visited_urls,
+                },
+            )
+            return
+
+        emit(
+            "done",
+            {
+                "ok": True,
+                "status": result.status,
+                "finalResult": clean_branding(final_text) or "Research completed.",
+                "steps": result.steps,
+                "durationSeconds": round(float(result.duration_s or 0), 1),
+                "visitedUrls": visited_urls,
+            },
+        )
+    except asyncio.CancelledError:
+        emit("error", {"error": "Deep research cancelled by user.", "visitedUrls": visited_urls})
+    except Exception as exc:
+        emit("error", {"error": clean_branding(str(exc)), "visitedUrls": visited_urls})
+    finally:
+        stop_stream.set()
+        streamer_task.cancel()
+        try:
+            await streamer_task
+        except BaseException:
+            pass
+
+
+def check_health() -> None:
+    chrome = find_local_chrome()
+    try:
+        import browser_use
+
+        ver = getattr(browser_use, "__version__", "1.0.11")
+        emit(
+            "health",
+            {
+                "ok": True,
+                "version": ver,
+                "python": sys.version.split()[0],
+                "chromePath": chrome,
+                "chromeAvailable": bool(chrome),
+            },
+        )
+    except Exception as exc:
+        emit(
+            "health",
+            {
+                "ok": False,
+                "error": str(exc),
+                "chromePath": chrome,
+                "chromeAvailable": bool(chrome),
+            },
+        )
+
+
+def main() -> None:
+    if "--health" in sys.argv:
+        check_health()
+        return
+
+    raw = sys.stdin.read().strip()
+    if not raw:
+        emit("error", {"error": "No JSON payload provided on stdin."})
+        sys.exit(1)
+
+    try:
+        req = json.loads(raw)
+    except Exception as exc:
+        emit("error", {"error": f"Invalid JSON input: {exc}"})
+        sys.exit(1)
+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    main_task = loop.create_task(run_research_task(req))
+
+    def handle_term(_signum, _frame):
+        loop.call_soon_threadsafe(main_task.cancel)
+
+    signal.signal(signal.SIGTERM, handle_term)
+    signal.signal(signal.SIGINT, handle_term)
+
+    try:
+        loop.run_until_complete(main_task)
+    finally:
+        loop.close()
+
+
+if __name__ == "__main__":
+    main()
