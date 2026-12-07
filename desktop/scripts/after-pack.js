@@ -2,6 +2,8 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+const SKIP_DIRS = new Set([".bin", ".pnpm"]);
+
 /**
  * Recursively copy a directory into plain real directories and files with ZERO
  * symlinks or Windows NTFS junctions (required by Microsoft MakeAppx / MSIX).
@@ -26,7 +28,7 @@ function copyDirResolved(src, dst, activeRealPaths = new Set()) {
   activeRealPaths.add(realSrc);
   fs.mkdirSync(dst, { recursive: true });
   for (const entry of fs.readdirSync(realSrc)) {
-    if (entry === ".bin") continue; // CLI shims are unused at runtime and contain junctions
+    if (SKIP_DIRS.has(entry)) continue;
     const childSrc = path.join(realSrc, entry);
     const childDst = path.join(dst, entry);
     let childLstat;
@@ -40,6 +42,11 @@ function copyDirResolved(src, dst, activeRealPaths = new Set()) {
       try {
         targetReal = fs.realpathSync(childSrc);
       } catch {
+        continue;
+      }
+      // Never copy workspace app self-links (e.g. node_modules/server -> ../apps/server)
+      const norm = targetReal.replace(/\\/g, "/");
+      if (norm.endsWith("/apps/server") || norm.endsWith("/apps/client")) {
         continue;
       }
       const targetStat = fs.statSync(targetReal);
@@ -79,7 +86,10 @@ function materializeAllSymlinksInPlace(rootDir) {
         } catch {}
         fs.rmSync(full, { recursive: true, force: true });
         if (targetReal && fs.existsSync(targetReal)) {
-          copyDirResolved(targetReal, full);
+          const norm = targetReal.replace(/\\/g, "/");
+          if (!norm.endsWith("/apps/server") && !norm.endsWith("/apps/client")) {
+            copyDirResolved(targetReal, full);
+          }
         }
       } else if (lstat.isDirectory()) {
         walk(full);
@@ -146,7 +156,6 @@ exports.default = async function afterPack(context) {
     copyNodeModulesDir(srcServerNm, dstServerNm, platformName);
   }
 
-  // Also ensure workspace packages node_modules exist if present
   for (const pkg of ["editor-ext", "base-formula"]) {
     const srcPkgNm = path.join(projectDir, "runtime", "packages", pkg, "node_modules");
     const dstPkgNm = path.join(resourcesDir, "runtime", "packages", pkg, "node_modules");
@@ -156,10 +165,8 @@ exports.default = async function afterPack(context) {
   }
 
   if (platformName === "win32") {
-    // Guarantee zero symlinks/junctions anywhere under resources/ before MakeAppx runs
     materializeAllSymlinksInPlace(resourcesDir);
   } else {
-    // Ensure embedded Postgres & Redis binaries are executable on macOS and Linux
     ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "redis-server"));
     ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "postgres", "bin"));
   }
