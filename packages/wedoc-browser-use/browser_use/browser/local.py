@@ -358,14 +358,7 @@ def chrome_args(user_data_dir: Path, *, headless: bool, fresh: bool, profile_dir
 	else:  # a copy is signed in to the user's Google account: sync would write the agent's history, tabs and saved
 		args.append('--disable-sync')  # passwords to the account and from there into the real profile
 	if headless:
-		ua = (
-			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
-			if sys.platform == 'darwin'
-			else 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
-			if sys.platform == 'win32'
-			else 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
-		)
-		args += ['--headless=new', '--window-size=1440,900', f'--user-agent={ua}']
+		args += ['--headless=new', '--window-size=1440,900']
 	if sys.platform.startswith('linux') and (
 		os.geteuid() == 0 or Path('/.dockerenv').exists() or Path('/run/.containerenv').exists()
 	):

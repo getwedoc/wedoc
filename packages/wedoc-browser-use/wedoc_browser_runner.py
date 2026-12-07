@@ -360,15 +360,20 @@ async def run_research_task(req: dict[str, Any]) -> None:
             # If another Chrome instance holds SingletonLock, fall back to a clean temp profile
             lock_path = base / "SingletonLock"
             if lock_path.exists() or lock_path.is_symlink():
+                alive = False
                 try:
                     target = os.readlink(lock_path) if lock_path.is_symlink() else ""
                     pid_m = re.search(r"-(\d+)$", target)
                     if pid_m:
                         os.kill(int(pid_m.group(1)), 0)
-                        return None  # Another live Chrome is using this profile right now
+                        alive = True
                 except OSError:
+                    alive = False
+                if alive:
+                    return None  # Another live Chrome is using this profile right now
+                for stale in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
                     try:
-                        lock_path.unlink(missing_ok=True)
+                        (base / stale).unlink(missing_ok=True)
                     except OSError:
                         pass
             return base
