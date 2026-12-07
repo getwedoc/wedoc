@@ -3,7 +3,10 @@
   "version": "2.6.6",
   "description": "WeDoc Desktop — Unified Offline & LAN Collaborative Knowledge Base, Knowledge Graph & Local AI + MCP",
   "main": "src/main.js",
-  "author": "LugalSiya.dev",
+  "author": {
+    "name": "LugalSiya.dev",
+    "email": "support@getwedoc.github.io"
+  },
   "homepage": "https://getwedoc.github.io/",
   "license": "AGPL-3.0-only",
   "scripts": {
@@ -149,6 +152,7 @@
     "linux": {
       "icon": "assets/icon.png",
       "category": "Office",
+      "maintainer": "LugalSiya.dev <support@getwedoc.github.io>",
       "synopsis": "Offline-first collaborative wiki, Knowledge Graph & Private AI",
       "artifactName": "${productName}-${version}-${arch}.${ext}",
       "target": [

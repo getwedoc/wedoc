@@ -122,7 +122,8 @@ function runCommandSyncStyle(bin, args, options = {}) {
     proc.stdout?.on("data", (d) => (stdout += d.toString()));
     proc.stderr?.on("data", (d) => (stderr += d.toString()));
     proc.on("error", reject);
-    proc.on("close", (code) => {
+    const doneEvent = options.stdio === "ignore" ? "exit" : "close";
+    proc.on(doneEvent, (code) => {
       if (code === 0) resolve({ stdout, stderr });
       else reject(new Error(`${path.basename(bin)} exited with ${code}: ${stderr || stdout}`));
     });
@@ -417,7 +418,7 @@ class EmbeddedWedocRuntime {
             `-h 127.0.0.1 -p ${pgPort} -c max_connections=60 -c shared_buffers=64MB`,
             "start",
           ],
-          { env: pgEnv },
+          { env: pgEnv, stdio: "ignore" },
         );
         this._pgRunningViaCtl = true;
       } catch (err) {
@@ -801,7 +802,7 @@ class EmbeddedWedocRuntime {
         await runCommandSyncStyle(
           pgCtl,
           ["-D", this._pgDataDir, "-m", "fast", "stop"],
-          { env: this._pgEnv },
+          { env: this._pgEnv, stdio: "ignore" },
         ).catch(() => {});
       }
       this._pgRunningViaCtl = false;
