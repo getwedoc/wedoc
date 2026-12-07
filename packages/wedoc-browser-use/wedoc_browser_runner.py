@@ -163,6 +163,13 @@ def _extract_local_tool_call(text: str) -> tuple[str, dict[str, Any]] | None:
         if name == "done" and isinstance(args, dict):
             return "finish", args
 
+    # Fallback for small local models that emit unescaped quotes inside {"name":"python","parameters":{"code":"..."}}
+    if '"name"' in candidate and '"python"' in candidate and '"code"' in candidate:
+        code_m = re.search(r'"code"\s*:\s*"([\s\S]+)"\s*\}\s*\}', candidate)
+        if code_m:
+            code_raw = code_m.group(1).replace("\\n", "\n").replace("\\t", "\t").replace('\\"', '"')
+            return "python", {"code": code_raw}
+
     # If model wrote a bare ```python ... ``` block containing browser helpers, run it!
     py_block = re.search(r"```python\s*([\s\S]*?)```", raw, re.I)
     if py_block:
