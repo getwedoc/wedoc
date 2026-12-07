@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useLocation, useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { ErrorBoundary } from "react-error-boundary";
+import { useAtom } from "jotai";
 import {
   ActionIcon,
   Badge,
@@ -35,6 +36,7 @@ import {
   IconGlobe,
   IconHistory,
   IconMessageCircle,
+  IconPhotoPlus,
   IconPlayerStop,
   IconPlugConnected,
   IconPlus,
@@ -46,12 +48,14 @@ import {
   IconX,
 } from "@tabler/icons-react";
 import {
+  AttachedChatImage,
   BrowserBridgeCommand,
   copyToClipboard,
   deleteAiChatSession,
   fetchAiChats,
   fetchAiSkills,
   fetchOllamaModels,
+  insertImageToWedocPage,
   loadAiConfig,
   saveAiChatSession,
   saveAiConfig,
@@ -59,6 +63,7 @@ import {
   sendBrowserCommandResult,
   streamDeepWebResearch,
   streamWedocAiChat,
+  uploadWorkspaceImage,
   WedocAgentAction,
   WedocAiConfig,
   WedocAiSkill,
@@ -68,14 +73,34 @@ import {
 import { WedocChatMarkdown } from "@/features/wedoc/wedoc-chat-markdown";
 import { NeuralThinkingVisualizer } from "@/features/wedoc/neural-thinking-visualizer";
 import {
+  CropTargetImage,
+  WedocImageCropModal,
+} from "@/features/wedoc/wedoc-image-crop-modal";
+import {
   BrowserResearchState,
   WedocAiBrowserPanel,
   WedocBrowserHandle,
 } from "@/features/wedoc/wedoc-ai-browser-panel";
+import {
+  computeDockedLayout,
+  WEDOC_AI_DEFAULT_WIDTH,
+  WEDOC_AI_MAX_WIDTH,
+  WEDOC_AI_MIN_WIDTH,
+  WEDOC_BROWSER_DEFAULT_WIDTH,
+  WEDOC_BROWSER_MAX_WIDTH,
+  WEDOC_BROWSER_MIN_WIDTH,
+  wedocAiOpenAtom,
+  wedocAiWidthAtom,
+  wedocBrowserAutoOpenAtom,
+  wedocBrowserOpenAtom,
+  wedocBrowserWidthAtom,
+  wedocDockResizingAtom,
+  wedocViewportWidthAtom,
+} from "@/features/wedoc/wedoc-dock-atoms";
 
 interface WedocAiDrawerProps {
-  opened: boolean;
-  onClose: () => void;
+  opened?: boolean;
+  onClose?: () => void;
 }
 
 interface ChatMsg {
@@ -88,7 +113,6 @@ interface ChatMsg {
 
 type PanelTab = "chat" | "providers" | "mcp";
 
-const WIDTH_STORAGE_KEY = "wedoc_ai_panel_width_v2";
 const CLARITY_STORAGE_KEY = "wedoc_ai_panel_clarity_v3";
 const CHATS_LOCAL_KEY = "wedoc_ai_chat_sessions_v1";
 const ACTIVE_CHAT_LOCAL_KEY = "wedoc_ai_active_chat_id_v1";
@@ -138,11 +162,6 @@ function inferWorkKind(tool: string): WedocChatWorkItem["kind"] {
   if (tool === "create_workspace") return "workspace";
   return "tool";
 }
-const MIN_PANEL_WIDTH = 360;
-const DEFAULT_PANEL_WIDTH = 470;
-const MAX_PANEL_WIDTH = 980;
-const BROWSER_PANE_WIDTH = 520;
-
 const THINKING_PHASES = [
   "Reading workspace context...",
   "Firing neural pathways...",
@@ -177,28 +196,15 @@ const MCP_TOOLS_LIST = [
   { name: "browser_inspect", desc: "Inspect live DOM elements & text" },
   { name: "browser_extract", desc: "Extract full JS-rendered text & links" },
   { name: "take_web_screenshot", desc: "Capture viewable webpage screenshots" },
+  { name: "find_web_images", desc: "Find & localize verified topic images" },
+  { name: "generate_image", desc: "Generate AI images (Gemini / OpenAI) & fit to page" },
+  { name: "create_svg_visual", desc: "Create crisp vector diagrams & charts (any model)" },
+  { name: "crop_fit_image", desc: "Crop & fit any image cleanly to a WeDoc page" },
+  { name: "insert_image_to_page", desc: "Insert fitted images directly onto active page" },
   { name: "download_web_file", desc: "Download web files into workspace" },
   { name: "extract_page_media", desc: "Get viewable images & file references" },
   { name: "list_skills", desc: "Read active & imported AI Skills" },
 ];
-
-function clampPanelWidth(raw: number, browserOpen: boolean): number {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1360;
-  const maxAllowed = browserOpen
-    ? Math.max(MIN_PANEL_WIDTH, Math.min(1260, vw - 28))
-    : Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, vw - 36));
-  return Math.max(MIN_PANEL_WIDTH, Math.min(maxAllowed, Math.round(raw)));
-}
-
-function loadSavedWidth(): number {
-  try {
-    const val = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
-    if (Number.isFinite(val) && val >= MIN_PANEL_WIDTH) {
-      return clampPanelWidth(val, false);
-    }
-  } catch {}
-  return clampPanelWidth(DEFAULT_PANEL_WIDTH, false);
-}
 
 function loadSavedClarity(): "frost" | "clear" {
   try {
@@ -216,26 +222,37 @@ function extractActivePageSlug(pathname: string): string | undefined {
   return parts[parts.length - 1] || raw;
 }
 
-export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
+export function WedocAiDrawer({ opened: openedProp, onClose: onCloseProp }: WedocAiDrawerProps = {}) {
   const navigate = useNavigate();
   const location = useLocation();
   const queryClient = useQueryClient();
   const colorScheme = useComputedColorScheme("light");
   const isDark = colorScheme === "dark";
 
+  const [aiOpenAtomVal, setAiOpenAtomVal] = useAtom(wedocAiOpenAtom);
+  const [aiWidth, setAiWidth] = useAtom(wedocAiWidthAtom);
+  const [browserOpen, setBrowserOpen] = useAtom(wedocBrowserOpenAtom);
+  const [browserWidth, setBrowserWidth] = useAtom(wedocBrowserWidthAtom);
+  const [browserAutoOpen, setBrowserAutoOpen] = useAtom(wedocBrowserAutoOpenAtom);
+  const [isResizing, setIsResizing] = useAtom(wedocDockResizingAtom);
+  const [viewportWidth] = useAtom(wedocViewportWidthAtom);
+
+  const aiOpen = openedProp !== undefined ? openedProp : aiOpenAtomVal;
+  const closeAiPanel = useCallback(() => {
+    if (onCloseProp) onCloseProp();
+    else setAiOpenAtomVal(false);
+  }, [onCloseProp, setAiOpenAtomVal]);
+  const anyDockOpen = aiOpen || browserOpen;
+
   const [activeTab, setActiveTab] = useState<PanelTab>("chat");
-  const [panelWidth, setPanelWidth] = useState<number>(() => loadSavedWidth());
-  const [isResizing, setIsResizing] = useState(false);
   const [clarity, setClarity] = useState<"frost" | "clear">(() => loadSavedClarity());
 
   // Live Research Browser state
-  const [browserOpen, setBrowserOpen] = useState(false);
   const [allowBrowser, setAllowBrowser] = useState(true);
   const [deepResearchMode, setDeepResearchMode] = useState(false);
   const [mobilePane, setMobilePane] = useState<"ai" | "browser">("ai");
-  const [viewportWidth, setViewportWidth] = useState<number>(() =>
-    typeof window !== "undefined" ? window.innerWidth : 1360,
-  );
+  const resizeTargetRef = useRef<"outer" | "divider" | null>(null);
+  const resizeStartBrowserWidthRef = useRef(WEDOC_BROWSER_DEFAULT_WIDTH);
   const [browserState, setBrowserState] = useState<BrowserResearchState>({
     url: "",
     title: "WeDoc Research Activity",
@@ -253,6 +270,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     title: string;
     content: string;
   } | null>(null);
+  const [attachedImages, setAttachedImages] = useState<AttachedChatImage[]>([]);
+  const [cropTarget, setCropTarget] = useState<CropTargetImage | null>(null);
+  const imageFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [skills, setSkills] = useState<WedocAiSkill[]>([]);
   const [cfg, setCfg] = useState<WedocAiConfig>(() => loadAiConfig());
@@ -302,7 +322,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const chatScrollRef = useRef<HTMLDivElement | null>(null);
   const pinnedToBottomRef = useRef(true);
   const resizeStartXRef = useRef(0);
-  const resizeStartWidthRef = useRef(DEFAULT_PANEL_WIDTH);
+  const resizeStartWidthRef = useRef(WEDOC_AI_DEFAULT_WIDTH);
   const browserRef = useRef<WedocBrowserHandle | null>(null);
   const hasElectronWebview = Boolean((window as any)?.wedocDesktop?.hasWebview);
 
@@ -349,9 +369,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     }).catch(() => {});
   }, []);
 
-  // Keep a live SSE bridge connected while WeDoc Desktop is open so even external MCP clients can drive the browser!
+  // Keep a live SSE bridge connected whenever AI or Browser dock is open so live tools & MCP work cleanly
   useEffect(() => {
-    if (!opened || !hasElectronWebview) return;
+    if (!anyDockOpen || !hasElectronWebview) return;
     let es: EventSource | null = null;
     try {
       es = new EventSource("/api/wedoc/browser/events", { withCredentials: true });
@@ -367,20 +387,26 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     return () => {
       es?.close();
     };
-  }, [opened, hasElectronWebview, runBrowserBridgeCommand]);
+  }, [anyDockOpen, hasElectronWebview, runBrowserBridgeCommand]);
 
-  const canSplitBrowser = browserOpen && viewportWidth >= 900;
-  const effectivePanelWidth = canSplitBrowser
-    ? Math.min(viewportWidth - 28, Math.max(panelWidth + BROWSER_PANE_WIDTH, 920))
-    : Math.min(viewportWidth - 24, panelWidth);
-  const aiColumnWidth = canSplitBrowser ? Math.max(380, Math.min(540, panelWidth)) : effectivePanelWidth;
-  const isWide = aiColumnWidth >= 540;
+  const dockLayout = computeDockedLayout({
+    viewportWidth,
+    aiOpen,
+    aiWidth,
+    browserOpen,
+    browserWidth,
+  });
+  const canSplitBrowser = dockLayout.canShowBothSideBySide;
+  const effectivePanelWidth = dockLayout.isOverlayMode ? viewportWidth : dockLayout.dockRightOffset;
+  const aiColumnWidth = dockLayout.aiPx;
+  const browserColumnWidth = dockLayout.browserPx;
+  const isWide = aiColumnWidth >= 500;
 
   const activeSkillsCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills]);
 
-  // Load AI skills + workspace-persisted Chat & Work History when panel opens
+  // Load AI skills + workspace-persisted Chat & Work History when AI panel opens
   useEffect(() => {
-    if (!opened) return;
+    if (!aiOpen) return;
     fetchAiSkills()
       .then((res) => {
         if (res?.ok && Array.isArray(res.skills)) {
@@ -410,7 +436,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         });
       })
       .catch(() => {});
-  }, [opened]);
+  }, [aiOpen]);
 
   // Persist active chat session & work history automatically to localStorage + workspace disk
   const persistCurrentSession = useCallback(
@@ -555,25 +581,27 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     return items.sort((a, b) => String(b.timestamp).localeCompare(String(a.timestamp))).slice(0, 80);
   }, [sessions]);
 
-  // Keep panel responsive on window resize
+  // Switch mobile pane automatically when only one of AI or Browser is opened
   useEffect(() => {
-    const onWinResize = () => {
-      setViewportWidth(window.innerWidth);
-      setPanelWidth((prev) => clampPanelWidth(prev, false));
-    };
-    window.addEventListener("resize", onWinResize);
-    return () => window.removeEventListener("resize", onWinResize);
-  }, []);
+    if (aiOpen && !browserOpen) setMobilePane("ai");
+    else if (browserOpen && !aiOpen) setMobilePane("browser");
+  }, [aiOpen, browserOpen]);
 
-  // Escape closes panel
+  // Escape closes active dock panel(s)
   useEffect(() => {
-    if (!opened) return;
+    if (!anyDockOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        // Don't hijack Escape when user is typing in browser find bar or an input inside browser
+        const tag = (e.target as HTMLElement)?.tagName?.toLowerCase();
+        if (tag === "input" || tag === "textarea") return;
+        if (browserOpen && !aiOpen) setBrowserOpen(false);
+        else closeAiPanel();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [opened, onClose]);
+  }, [anyDockOpen, aiOpen, browserOpen, closeAiPanel, setBrowserOpen]);
 
   const scrollChatToBottom = useCallback((smooth = true) => {
     const el = chatScrollRef.current;
@@ -598,10 +626,10 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
   // Only auto-scroll if user is already at the bottom
   useEffect(() => {
-    if (opened && activeTab === "chat" && pinnedToBottomRef.current) {
+    if (aiOpen && activeTab === "chat" && pinnedToBottomRef.current) {
       scrollChatToBottom(true);
     }
-  }, [messages, liveActions, sending, opened, activeTab, scrollChatToBottom]);
+  }, [messages, liveActions, sending, aiOpen, activeTab, scrollChatToBottom]);
 
   // Cycle living neural thinking timer
   useEffect(() => {
@@ -619,26 +647,38 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     return () => window.clearInterval(timer);
   }, [sending]);
 
-  // Drag-to-resize left edge
+  // Drag-to-resize outer left edge of the docked shell (resizes AI when AI is open, or Browser when only Browser is open)
   const handleResizePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
       e.currentTarget.setPointerCapture(e.pointerId);
+      resizeTargetRef.current = "outer";
       resizeStartXRef.current = e.clientX;
-      resizeStartWidthRef.current = panelWidth;
+      resizeStartWidthRef.current = aiOpen ? aiWidth : browserWidth;
       setIsResizing(true);
     },
-    [panelWidth],
+    [aiOpen, aiWidth, browserWidth, setIsResizing],
   );
 
   const handleResizePointerMove = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
-      if (!isResizing) return;
+      if (!isResizing || resizeTargetRef.current !== "outer") return;
       const deltaX = resizeStartXRef.current - e.clientX;
-      const next = clampPanelWidth(resizeStartWidthRef.current + deltaX, false);
-      setPanelWidth(next);
+      if (aiOpen) {
+        const next = Math.max(
+          WEDOC_AI_MIN_WIDTH,
+          Math.min(WEDOC_AI_MAX_WIDTH, Math.round(resizeStartWidthRef.current + deltaX)),
+        );
+        setAiWidth(next);
+      } else if (browserOpen) {
+        const next = Math.max(
+          WEDOC_BROWSER_MIN_WIDTH,
+          Math.min(WEDOC_BROWSER_MAX_WIDTH, Math.round(resizeStartWidthRef.current + deltaX)),
+        );
+        setBrowserWidth(next);
+      }
     },
-    [isResizing],
+    [isResizing, aiOpen, browserOpen, setAiWidth, setBrowserWidth],
   );
 
   const handleResizePointerUp = useCallback(
@@ -647,26 +687,42 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
+      resizeTargetRef.current = null;
       setIsResizing(false);
-      try {
-        localStorage.setItem(WIDTH_STORAGE_KEY, String(panelWidth));
-      } catch {}
     },
-    [isResizing, panelWidth],
+    [isResizing, setIsResizing],
+  );
+
+  // Drag-to-resize splitter between AI Chat Panel (left) and Edge Browser Panel (right)
+  const handleDividerPointerDown = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      resizeTargetRef.current = "divider";
+      resizeStartXRef.current = e.clientX;
+      resizeStartBrowserWidthRef.current = browserWidth;
+      setIsResizing(true);
+    },
+    [browserWidth, setIsResizing],
+  );
+
+  const handleDividerPointerMove = useCallback(
+    (e: React.PointerEvent<HTMLDivElement>) => {
+      if (!isResizing || resizeTargetRef.current !== "divider") return;
+      const deltaX = resizeStartXRef.current - e.clientX;
+      const next = Math.max(
+        WEDOC_BROWSER_MIN_WIDTH,
+        Math.min(WEDOC_BROWSER_MAX_WIDTH, Math.round(resizeStartBrowserWidthRef.current + deltaX)),
+      );
+      setBrowserWidth(next);
+    },
+    [isResizing, setBrowserWidth],
   );
 
   const cyclePanelWidth = () => {
-    const presets = [
-      430,
-      580,
-      clampPanelWidth(Math.round((window.innerWidth || 1280) * 0.56), false),
-    ];
-    const next = presets.find((p) => p > panelWidth + 24) ?? presets[0];
-    const clamped = clampPanelWidth(next, false);
-    setPanelWidth(clamped);
-    try {
-      localStorage.setItem(WIDTH_STORAGE_KEY, String(clamped));
-    } catch {}
+    const presets = [380, 480, 600];
+    const next = presets.find((p) => p > aiWidth + 24) ?? presets[0];
+    setAiWidth(Math.max(WEDOC_AI_MIN_WIDTH, Math.min(WEDOC_AI_MAX_WIDTH, next)));
   };
 
   const toggleClarity = () => {
@@ -771,14 +827,71 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     }
   };
 
+  const attachImageFiles = useCallback(async (files: FileList | File[]) => {
+    const arr = Array.from(files || []).filter((f) => f && f.type.startsWith("image/")).slice(0, 4);
+    for (const file of arr) {
+      try {
+        const dataUrl = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(String(reader.result || ""));
+          reader.onerror = () => reject(new Error("Could not read image"));
+          reader.readAsDataURL(file);
+        });
+        if (!dataUrl.startsWith("data:image/")) continue;
+        const uploaded = await uploadWorkspaceImage({
+          imageDataUrl: dataUrl,
+          caption: file.name.replace(/\.[^.]+$/, "") || "attached-image",
+          subfolder: "Uploads",
+        }).catch(() => null);
+        setAttachedImages((prev) =>
+          [
+            ...prev,
+            {
+              viewUrl: uploaded?.ok ? uploaded.viewUrl : undefined,
+              dataUrl,
+              mimeType: file.type || "image/png",
+              name: file.name || "pasted-image.png",
+            },
+          ].slice(-4),
+        );
+      } catch {}
+    }
+  }, []);
+
+  const handleInsertImageToActivePage = useCallback(
+    async (img: { src: string; alt: string; sourceHref?: string }) => {
+      const res = await insertImageToWedocPage({
+        pageSlugOrId: extractActivePageSlug(location.pathname),
+        imageUrl: img.src,
+        alt: img.alt || "Figure",
+        width: 720,
+        align: "center",
+        caption: img.alt || undefined,
+      });
+      if (res?.ok) {
+        queryClient.invalidateQueries();
+        if (res.page?.navigateTo && !extractActivePageSlug(location.pathname)) {
+          navigate(res.page.navigateTo);
+        }
+      }
+    },
+    [location.pathname, navigate, queryClient],
+  );
+
   const handleSend = async (
     textOverride?: string,
     extraBrowserCtx?: { url: string; title: string; content: string },
     forceDeepResearch = false,
   ) => {
     const clean = (textOverride ?? prompt).trim();
-    if (!clean || sending) return;
-    if (!textOverride) setPrompt("");
+    const imagesToSend = !textOverride ? [...attachedImages] : [];
+    if ((!clean && imagesToSend.length === 0) || sending) return;
+    if (!textOverride) {
+      setPrompt("");
+      setAttachedImages([]);
+    }
+    const effectivePrompt =
+      clean || "Analyze the attached image(s), describe key details, and suggest how to use or fit them on my page.";
 
     const history = messages
       .filter((m) => m.role === "user" || m.role === "assistant")
@@ -796,8 +909,18 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     const bCtx = extraBrowserCtx || attachedBrowserContext || undefined;
     if (attachedBrowserContext) setAttachedBrowserContext(null);
 
+    const userMsgContent =
+      imagesToSend.length > 0
+        ? [
+            effectivePrompt,
+            ...imagesToSend
+              .filter((im) => im.viewUrl)
+              .map((im) => `![${im.name || "Attached image"}](${im.viewUrl})`),
+          ].join("\n\n")
+        : effectivePrompt;
+
     pinnedToBottomRef.current = true;
-    setMessages((prev) => [...prev, { role: "user", content: clean }]);
+    setMessages((prev) => [...prev, { role: "user", content: userMsgContent }]);
     setLiveActions([]);
     setLiveStatusText(
       forceDeepResearch || deepResearchMode
@@ -811,8 +934,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     stopReasonRef.current = null;
 
     // Direct WeDoc Deep Research mode (powered by cloned browser-use 1.0 core + local/BYOK models)
+    // Browser opening stays optional unless user enabled Auto-open!
     if (forceDeepResearch || deepResearchMode) {
-      setBrowserOpen(true);
+      if (browserAutoOpen) setBrowserOpen(true);
       setBrowserState((prev) => ({
         ...prev,
         aiActive: true,
@@ -950,7 +1074,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     try {
       await streamWedocAiChat(
         {
-          prompt: clean,
+          prompt: effectivePrompt,
           sessionId: `sess-${Date.now()}`,
           activePageSlug: extractActivePageSlug(location.pathname),
           history,
@@ -960,6 +1084,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           liveBrowserAvailable: hasElectronWebview,
           enableTools: true,
           browserContext: bCtx,
+          attachedImages: imagesToSend.length > 0 ? imagesToSend : undefined,
           config: cfg,
         },
         {
@@ -973,7 +1098,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             runBrowserBridgeCommand(cmd);
           },
           onBrowserFrame: (frame) => {
-            setBrowserOpen(true);
+            if (browserAutoOpen) setBrowserOpen(true);
             setBrowserState((prev) => ({
               ...prev,
               url: frame.url || prev.url,
@@ -996,8 +1121,8 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             }
           },
           onBrowser: (b) => {
-            // Auto-open the Live Research Browser whenever AI navigates or searches!
-            setBrowserOpen(true);
+            // Keep Edge Browser strictly optional unless user turned Auto-open on
+            if (browserAutoOpen) setBrowserOpen(true);
             setBrowserState((prev) => {
               const nextVisited =
                 b.url && b.action !== "search"
@@ -1162,11 +1287,11 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     ]);
   };
 
-  if (!opened) return null;
+  if (!anyDockOpen) return null;
 
   const tabIndex = activeTab === "chat" ? 0 : activeTab === "providers" ? 1 : 2;
-  const showBrowserPane = browserOpen && (canSplitBrowser || mobilePane === "browser");
-  const showAiPane = !browserOpen || canSplitBrowser || mobilePane === "ai";
+  const showAiPane = aiOpen && (!browserOpen || canSplitBrowser || mobilePane === "ai");
+  const showBrowserPane = browserOpen && (!aiOpen || canSplitBrowser || mobilePane === "browser");
 
   return (
     <Portal>
@@ -1175,43 +1300,44 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         data-thinking={sending ? "true" : "false"}
         data-clarity={clarity}
         data-resizing={isResizing ? "true" : "false"}
-        style={{ width: effectivePanelWidth }}
-        role="dialog"
-        aria-label="WeDoc AI & MCP Bridge"
+        data-overlay={dockLayout.isOverlayMode ? "true" : "false"}
+        style={{ width: effectivePanelWidth, flexDirection: "column" }}
+        role="complementary"
+        aria-label="WeDoc AI & Edge Browser Dock"
       >
-        {/* Tactile Benji Drag-to-Resize Handle */}
-        <Tooltip
-          label="Drag to resize · Double-click to reset"
-          position="left"
-          withArrow
-          openDelay={350}
-        >
-          <div
-            className="wedoc-glass-resize-handle"
-            onPointerDown={handleResizePointerDown}
-            onPointerMove={handleResizePointerMove}
-            onPointerUp={handleResizePointerUp}
-            onPointerCancel={handleResizePointerUp}
-            onDoubleClick={() => {
-              const reset = clampPanelWidth(DEFAULT_PANEL_WIDTH, false);
-              setPanelWidth(reset);
-              try {
-                localStorage.setItem(WIDTH_STORAGE_KEY, String(reset));
-              } catch {}
-            }}
+        {/* Outer Left Drag-to-Resize Handle (resizes the docked right shell & main app responsively) */}
+        {!dockLayout.isOverlayMode && (
+          <Tooltip
+            label="Drag to resize · Double-click to reset"
+            position="left"
+            withArrow
+            openDelay={350}
           >
-            <div className="wedoc-glass-resize-pill" />
-          </div>
-        </Tooltip>
+            <div
+              className="wedoc-glass-resize-handle"
+              onPointerDown={handleResizePointerDown}
+              onPointerMove={handleResizePointerMove}
+              onPointerUp={handleResizePointerUp}
+              onPointerCancel={handleResizePointerUp}
+              onDoubleClick={() => {
+                if (aiOpen) setAiWidth(WEDOC_AI_DEFAULT_WIDTH);
+                else setBrowserWidth(WEDOC_BROWSER_DEFAULT_WIDTH);
+              }}
+            >
+              <div className="wedoc-glass-resize-pill" />
+            </div>
+          </Tooltip>
+        )}
 
-        {/* Narrow-viewport switcher when Browser + AI are both open */}
-        {browserOpen && !canSplitBrowser && (
+        {/* Narrow-viewport switcher when both AI and Browser are open */}
+        {aiOpen && browserOpen && !canSplitBrowser && (
           <Group
             gap={6}
             px="md"
             py={6}
             justify="center"
             style={{
+              flexShrink: 0,
               borderBottom: isDark
                 ? "1px solid rgba(255,255,255,0.08)"
                 : "1px solid rgba(15,23,42,0.07)",
@@ -1232,12 +1358,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
               leftSection={<IconGlobe size={12} />}
               onClick={() => setMobilePane("browser")}
             >
-              Live Research Browser
+              Edge Browser
             </Button>
           </Group>
         )}
 
-        {/* Responsive Split Shell: Left = Live Research Browser (when open), Right = AI & MCP */}
+        {/* Responsive Docked Split Shell: Left = AI & MCP (optional), Right Edge = Live Browser (optional) */}
         <ErrorBoundary
           fallbackRender={({ error, resetErrorBoundary }) => {
             const errMsg =
@@ -1264,7 +1390,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 onClick={() => {
                   setBrowserOpen(false);
                   resetErrorBoundary();
-                  onClose();
+                  closeAiPanel();
                 }}
                 aria-label="Close AI panel"
                 style={{ position: "absolute", top: 12, right: 12, zIndex: 10 }}
@@ -1312,7 +1438,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     onClick={() => {
                       setBrowserOpen(false);
                       resetErrorBoundary();
-                      onClose();
+                      closeAiPanel();
                     }}
                   >
                     Close
@@ -1332,141 +1458,6 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             overflow: "hidden",
           }}
         >
-          {showBrowserPane && (
-            <Box
-              style={{
-                flex: "1 1 0%",
-                minWidth: 0,
-                minHeight: 0,
-                display: "flex",
-                flexDirection: "column",
-                paddingLeft: 8,
-              }}
-            >
-              <ErrorBoundary
-                fallbackRender={({ error, resetErrorBoundary }) => {
-                  const errMsg =
-                    error instanceof Error
-                      ? error.message
-                      : typeof error === "string"
-                        ? error
-                        : "";
-                  return (
-                  <Box
-                    style={{
-                      flex: 1,
-                      position: "relative",
-                      display: "flex",
-                      flexDirection: "column",
-                      borderRight: isDark
-                        ? "1px solid rgba(255,255,255,0.1)"
-                        : "1px solid rgba(15,23,42,0.09)",
-                    }}
-                  >
-                    <ActionIcon
-                      size="sm"
-                      radius="md"
-                      variant="subtle"
-                      color={isDark ? "gray" : "dark"}
-                      onClick={() => {
-                        setBrowserOpen(false);
-                        setMobilePane("ai");
-                        resetErrorBoundary();
-                      }}
-                      aria-label="Close Research Browser"
-                      style={{ position: "absolute", top: 10, right: 10, zIndex: 10 }}
-                    >
-                      <IconX size={15} />
-                    </ActionIcon>
-                    <Stack p="lg" align="center" justify="center" gap="xs" style={{ flex: 1 }}>
-                      <Text size="sm" fw={700}>
-                        Research Browser recovered from an error
-                      </Text>
-                      {errMsg && (
-                        <Text size="xs" c="dimmed" ta="center" maw={320}>
-                          {errMsg.slice(0, 180)}
-                        </Text>
-                      )}
-                      <Group gap="xs" mt={4}>
-                        <Button
-                          size="xs"
-                          radius="xl"
-                          onClick={() => {
-                            setBrowserState((prev) => ({
-                              ...prev,
-                              url: "",
-                              title: "WeDoc Research Activity",
-                              aiActive: false,
-                              liveFrame: null,
-                            }));
-                            resetErrorBoundary();
-                          }}
-                        >
-                          Reset Browser
-                        </Button>
-                        <Button
-                          size="xs"
-                          radius="xl"
-                          variant="default"
-                          onClick={() => {
-                            setBrowserOpen(false);
-                            setMobilePane("ai");
-                            resetErrorBoundary();
-                          }}
-                        >
-                          Close Browser
-                        </Button>
-                      </Group>
-                    </Stack>
-                  </Box>
-                  );
-                }}
-              >
-                <WedocAiBrowserPanel
-                  ref={browserRef}
-                  state={browserState}
-                  onNavigate={(url, title) =>
-                    setBrowserState((prev) => ({
-                      ...prev,
-                      url,
-                      title: title || prev.title,
-                    }))
-                  }
-                  onAskAiAboutPage={(info) => {
-                    setAttachedBrowserContext(info);
-                    setActiveTab("chat");
-                    setMobilePane("ai");
-                    setPrompt(`Summarize and save key takeaways from "${info.title}"`);
-                  }}
-                  onSavedPage={(navPath) => {
-                    queryClient.invalidateQueries();
-                    navigate(navPath);
-                  }}
-                  onScreenshotCaptured={(shot) => {
-                    setMessages((prev) => [
-                      ...prev,
-                      {
-                        role: "assistant",
-                        content: `Captured screenshot and saved to workspace Downloads:\n\n![${shot.title}](${shot.viewUrl})\n\nSource: [${shot.sourceUrl}](${shot.sourceUrl})`,
-                        visitedUrls: shot.sourceUrl
-                          ? [{ url: shot.sourceUrl, title: shot.title }]
-                          : [],
-                      },
-                    ]);
-                  }}
-                  onStopAi={handleStop}
-                  onClose={() => {
-                    try {
-                      browserRef.current?.clearOverlays();
-                    } catch {}
-                    setBrowserOpen(false);
-                    setMobilePane("ai");
-                  }}
-                />
-              </ErrorBoundary>
-            </Box>
-          )}
-
           {showAiPane && (
             <Box
               style={{
@@ -1562,7 +1553,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     </Tooltip>
 
                     <Tooltip
-                      label={browserOpen ? "Hide Research Browser" : "Open Live Research Browser"}
+                      label={browserOpen ? "Close Edge Browser (Cmd+Shift+B)" : "Open Edge Browser next to AI (Cmd+Shift+B)"}
                       withArrow
                     >
                       <ActionIcon
@@ -1574,7 +1565,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                           setBrowserOpen((prev) => !prev);
                           if (!browserOpen) setMobilePane("browser");
                         }}
-                        aria-label="Toggle live research browser"
+                        aria-label="Toggle Edge Browser panel"
                       >
                         <IconGlobe size={15} />
                       </ActionIcon>
@@ -1601,7 +1592,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     </Tooltip>
 
                     <Tooltip
-                      label={`Cycle width (${panelWidth}px) or drag left edge`}
+                      label={`Cycle AI width (${aiWidth}px) or drag left edge`}
                       withArrow
                     >
                       <ActionIcon
@@ -1616,13 +1607,13 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                       </ActionIcon>
                     </Tooltip>
 
-                    <Tooltip label="Close (Esc)" withArrow>
+                    <Tooltip label="Close AI Panel (Esc)" withArrow>
                       <ActionIcon
                         size="sm"
                         radius="md"
                         variant="subtle"
                         color={isDark ? "gray" : "dark"}
-                        onClick={onClose}
+                        onClick={closeAiPanel}
                         aria-label="Close AI & MCP panel"
                       >
                         <IconX size={15} />
@@ -2032,24 +2023,37 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
                           <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                             <Box style={{ flex: 1, minWidth: 0 }}>
-                              {isUser || isError ? (
-                                  <Text size="sm" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.55 }} c={isError ? "red" : undefined}>
-                                    {typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
-                                  </Text>
-                                ) : (
-                                  <WedocChatMarkdown
-                                    content={typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
-                                    onOpenUrlInBrowser={(url, title) => {
-                                      setBrowserOpen(true);
-                                      setMobilePane("browser");
-                                      setBrowserState((prev) => ({
-                                        ...prev,
-                                        url,
-                                        title: title || url,
-                                      }));
-                                    }}
-                                  />
-                                )}
+                              {isError ? (
+                                <Text
+                                  size="sm"
+                                  style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.55 }}
+                                  c="red"
+                                >
+                                  {typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
+                                </Text>
+                              ) : isUser && !(typeof m.content === "string" && m.content.includes("![")) ? (
+                                <Text
+                                  size="sm"
+                                  style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.55 }}
+                                >
+                                  {typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
+                                </Text>
+                              ) : (
+                                <WedocChatMarkdown
+                                  content={typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
+                                  onOpenUrlInBrowser={(url, title) => {
+                                    setBrowserOpen(true);
+                                    setMobilePane("browser");
+                                    setBrowserState((prev) => ({
+                                      ...prev,
+                                      url,
+                                      title: title || url,
+                                    }));
+                                  }}
+                                  onInsertImageToPage={handleInsertImageToActivePage}
+                                  onCropImage={(img) => setCropTarget(img)}
+                                />
+                              )}
                             </Box>
 
                             {!isUser && !isError && i > 0 && (
@@ -2215,17 +2219,35 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                             </Box>
                           </Group>
 
-                          <Tooltip label="Stop generation" withArrow>
-                            <ActionIcon
-                              size="sm"
-                              radius="xl"
-                              variant="default"
-                              onClick={handleStop}
-                              aria-label="Stop generation"
-                            >
-                              <IconPlayerStop size={13} />
-                            </ActionIcon>
-                          </Tooltip>
+                          <Group gap={5} wrap="nowrap">
+                            {browserState.aiActive && !browserOpen && (
+                              <Tooltip label="Open optional Edge Browser to watch live" withArrow>
+                                <Button
+                                  size="compact-xs"
+                                  radius="xl"
+                                  variant="default"
+                                  leftSection={<IconGlobe size={11} />}
+                                  onClick={() => {
+                                    setBrowserOpen(true);
+                                    setMobilePane("browser");
+                                  }}
+                                >
+                                  Watch
+                                </Button>
+                              </Tooltip>
+                            )}
+                            <Tooltip label="Stop generation" withArrow>
+                              <ActionIcon
+                                size="sm"
+                                radius="xl"
+                                variant="default"
+                                onClick={handleStop}
+                                aria-label="Stop generation"
+                              >
+                                <IconPlayerStop size={13} />
+                              </ActionIcon>
+                            </Tooltip>
+                          </Group>
                         </Group>
                       </Box>
                     )}
@@ -2281,6 +2303,61 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     </Group>
                   )}
 
+                  {/* Attached Images Preview Strip */}
+                  {attachedImages.length > 0 && (
+                    <Group gap={6} wrap="wrap" style={{ flexShrink: 0 }}>
+                      {attachedImages.map((im, idx) => (
+                        <Box
+                          key={`${im.name}-${idx}`}
+                          style={{
+                            position: "relative",
+                            width: 56,
+                            height: 56,
+                            borderRadius: 10,
+                            overflow: "hidden",
+                            border: isDark
+                              ? "1px solid rgba(255,255,255,0.18)"
+                              : "1px solid rgba(15,23,42,0.16)",
+                          }}
+                        >
+                          <img
+                            src={im.viewUrl || im.dataUrl}
+                            alt={im.name || "Attached"}
+                            style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
+                          />
+                          <ActionIcon
+                            size={16}
+                            radius="xl"
+                            variant="filled"
+                            color="dark"
+                            onClick={() =>
+                              setAttachedImages((prev) => prev.filter((_, i) => i !== idx))
+                            }
+                            aria-label="Remove attached image"
+                            style={{ position: "absolute", top: 2, right: 2 }}
+                          >
+                            <IconX size={10} />
+                          </ActionIcon>
+                        </Box>
+                      ))}
+                    </Group>
+                  )}
+
+                  {/* Hidden File Picker for Attaching Images */}
+                  <input
+                    ref={imageFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    style={{ display: "none" }}
+                    onChange={(e) => {
+                      if (e.currentTarget.files?.length) {
+                        attachImageFiles(e.currentTarget.files);
+                      }
+                      e.currentTarget.value = "";
+                    }}
+                  />
+
                   {/* Frosted Glass Composer Capsule */}
                   <Box className="wedoc-glass-composer" style={{ flexShrink: 0 }}>
                     <Textarea
@@ -2288,9 +2365,24 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                       autosize
                       minRows={2}
                       maxRows={5}
-                      placeholder="Ask WeDoc AI to research, create spaces, edit pages, or create workspaces..."
+                      placeholder="Ask WeDoc AI, paste an image, generate visuals, or crop & fit images to your page..."
                       value={prompt}
                       onChange={(e) => setPrompt(e.currentTarget.value)}
+                      onPaste={(e) => {
+                        const items = e.clipboardData?.items;
+                        if (!items) return;
+                        const imgs: File[] = [];
+                        for (let i = 0; i < items.length; i++) {
+                          if (items[i].type.startsWith("image/")) {
+                            const f = items[i].getAsFile();
+                            if (f) imgs.push(f);
+                          }
+                        }
+                        if (imgs.length > 0) {
+                          e.preventDefault();
+                          attachImageFiles(imgs);
+                        }
+                      }}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" && !e.shiftKey) {
                           e.preventDefault();
@@ -2307,6 +2399,17 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     />
                     <Group justify="space-between" align="center" mt={6} gap={6} wrap="wrap">
                       <Group gap={5} wrap="wrap">
+                        <Tooltip label="Attach image (or paste with Cmd+V) to ask AI or fit to page" withArrow>
+                          <ActionIcon
+                            size="sm"
+                            radius="xl"
+                            variant={attachedImages.length > 0 ? "filled" : "default"}
+                            onClick={() => imageFileInputRef.current?.click()}
+                            aria-label="Attach image"
+                          >
+                            <IconPhotoPlus size={13} />
+                          </ActionIcon>
+                        </Tooltip>
                         <Button
                           size="compact-xs"
                           radius="xl"
@@ -2337,6 +2440,24 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                             onClick={() => setDeepResearchMode((prev) => !prev)}
                           >
                             {deepResearchMode ? "Deep Research: On" : "Deep Research"}
+                          </Button>
+                        </Tooltip>
+                        <Tooltip
+                          label={
+                            browserAutoOpen
+                              ? "Auto-open Edge Browser during research: On (click to keep manual)"
+                              : "Edge Browser stays closed unless you open it (click to auto-open on research)"
+                          }
+                          withArrow
+                        >
+                          <Button
+                            size="compact-xs"
+                            radius="xl"
+                            variant={browserAutoOpen ? "filled" : "default"}
+                            leftSection={<IconGlobe size={11} />}
+                            onClick={() => setBrowserAutoOpen(!browserAutoOpen)}
+                          >
+                            {browserAutoOpen ? "Auto-View: On" : "Auto-View: Off"}
                           </Button>
                         </Tooltip>
                         <Tooltip label="Manage & import AI Skills in Settings" withArrow>
@@ -2372,7 +2493,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                             size="compact-sm"
                             radius="xl"
                             variant="filled"
-                            disabled={!prompt.trim()}
+                            disabled={!prompt.trim() && attachedImages.length === 0}
                             rightSection={<IconArrowUp size={13} />}
                             onClick={() => handleSend()}
                           >
@@ -2704,9 +2825,193 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
               )}
             </Box>
           )}
+
+          {/* Draggable Splitter Between AI Chat Panel (left) and Edge Browser Panel (right screen edge) */}
+          {showAiPane && showBrowserPane && canSplitBrowser && (
+            <Tooltip
+              label="Drag to resize Edge Browser · Double-click to reset"
+              position="left"
+              withArrow
+              openDelay={350}
+            >
+              <div
+                className="wedoc-pane-divider"
+                onPointerDown={handleDividerPointerDown}
+                onPointerMove={handleDividerPointerMove}
+                onPointerUp={handleResizePointerUp}
+                onPointerCancel={handleResizePointerUp}
+                onDoubleClick={() => setBrowserWidth(WEDOC_BROWSER_DEFAULT_WIDTH)}
+              />
+            </Tooltip>
+          )}
+
+          {/* Optional Edge Browser Panel — docked cleanly on the outer right edge of the screen */}
+          {showBrowserPane && (
+            <Box
+              style={{
+                width: canSplitBrowser ? browserColumnWidth : "100%",
+                flex: "1 1 0%",
+                minWidth: 0,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+              }}
+            >
+              <ErrorBoundary
+                fallbackRender={({ error, resetErrorBoundary }) => {
+                  const errMsg =
+                    error instanceof Error
+                      ? error.message
+                      : typeof error === "string"
+                        ? error
+                        : "";
+                  return (
+                    <Box
+                      style={{
+                        flex: 1,
+                        position: "relative",
+                        display: "flex",
+                        flexDirection: "column",
+                      }}
+                    >
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant="subtle"
+                        color={isDark ? "gray" : "dark"}
+                        onClick={() => {
+                          setBrowserOpen(false);
+                          setMobilePane("ai");
+                          resetErrorBoundary();
+                        }}
+                        aria-label="Close Edge Browser"
+                        style={{ position: "absolute", top: 10, right: 10, zIndex: 10 }}
+                      >
+                        <IconX size={15} />
+                      </ActionIcon>
+                      <Stack p="lg" align="center" justify="center" gap="xs" style={{ flex: 1 }}>
+                        <Text size="sm" fw={700}>
+                          Edge Browser recovered from an error
+                        </Text>
+                        {errMsg && (
+                          <Text size="xs" c="dimmed" ta="center" maw={320}>
+                            {errMsg.slice(0, 180)}
+                          </Text>
+                        )}
+                        <Group gap="xs" mt={4}>
+                          <Button
+                            size="xs"
+                            radius="xl"
+                            onClick={() => {
+                              setBrowserState((prev) => ({
+                                ...prev,
+                                url: "",
+                                title: "WeDoc Research Activity",
+                                aiActive: false,
+                                liveFrame: null,
+                              }));
+                              resetErrorBoundary();
+                            }}
+                          >
+                            Reset Browser
+                          </Button>
+                          <Button
+                            size="xs"
+                            radius="xl"
+                            variant="default"
+                            onClick={() => {
+                              setBrowserOpen(false);
+                              setMobilePane("ai");
+                              resetErrorBoundary();
+                            }}
+                          >
+                            Close Browser
+                          </Button>
+                        </Group>
+                      </Stack>
+                    </Box>
+                  );
+                }}
+              >
+                <WedocAiBrowserPanel
+                  ref={browserRef}
+                  state={browserState}
+                  onNavigate={(url, title) =>
+                    setBrowserState((prev) => ({
+                      ...prev,
+                      url,
+                      title: title || prev.title,
+                    }))
+                  }
+                  onAskAiAboutPage={(info) => {
+                    setAiOpenAtomVal(true);
+                    setAttachedBrowserContext(info);
+                    setActiveTab("chat");
+                    setMobilePane("ai");
+                    setPrompt(`Summarize and save key takeaways from "${info.title}"`);
+                  }}
+                  onSavedPage={(navPath) => {
+                    queryClient.invalidateQueries();
+                    navigate(navPath);
+                  }}
+                  onScreenshotCaptured={(shot) => {
+                    setAiOpenAtomVal(true);
+                    setActiveTab("chat");
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        role: "assistant",
+                        content: `Captured live screenshot and saved to workspace Screenshots:\n\n![${shot.title}](${shot.viewUrl})\n\nSource: [${shot.sourceUrl}](${shot.sourceUrl})`,
+                        visitedUrls: shot.sourceUrl
+                          ? [{ url: shot.sourceUrl, title: shot.title }]
+                          : [],
+                      },
+                    ]);
+                  }}
+                  onStopAi={handleStop}
+                  onClose={() => {
+                    try {
+                      browserRef.current?.clearOverlays();
+                    } catch {}
+                    setBrowserOpen(false);
+                    setMobilePane("ai");
+                  }}
+                />
+              </ErrorBoundary>
+            </Box>
+          )}
         </Box>
         </ErrorBoundary>
       </Box>
+
+      {/* Interactive Crop & Fit-to-Page Modal for Any Image in Chat */}
+      <WedocImageCropModal
+        image={cropTarget}
+        activePageSlug={extractActivePageSlug(location.pathname)}
+        onClose={() => setCropTarget(null)}
+        onCroppedForChat={(res) => {
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              content: `Cropped & fitted image${res.width ? ` (${res.width}x${res.height}px)` : ""}:\n\n![${res.alt}](${res.viewUrl})`,
+            },
+          ]);
+        }}
+        onInsertedToPage={(res) => {
+          queryClient.invalidateQueries();
+          if (res.navigateTo && !extractActivePageSlug(location.pathname)) {
+            navigate(res.navigateTo);
+          }
+          setMessages((prev) => [
+            ...prev,
+            {
+              role: "assistant",
+              content: `Cropped & inserted image cleanly into **${res.pageTitle || "your WeDoc page"}**${res.viewUrl ? `:\n\n![${res.pageTitle || "Inserted figure"}](${res.viewUrl})` : "."}`,
+            },
+          ]);
+        }}
+      />
     </Portal>
   );
 }

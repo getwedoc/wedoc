@@ -413,7 +413,12 @@ export function sanitizeHttpUrl(url: string | null | undefined): string {
 export function isInternalFileUrl(url: string | undefined): boolean {
   if (!url) return false;
   const normalized = url.trim();
-  return normalized.startsWith("/api/files/") || normalized.startsWith("/files/");
+  return (
+    normalized.startsWith("/api/files/") ||
+    normalized.startsWith("/files/") ||
+    normalized.startsWith("/api/wedoc/media/") ||
+    normalized.startsWith("/api/wedoc/image-proxy")
+  );
 }
 
 // app file urls, plus the files/ path an export with attachments points to

@@ -14,9 +14,17 @@ import TopMenu from "@/components/layouts/global/top-menu.tsx";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   IconFolders,
+  IconGlobe,
   IconSparkles,
 } from "@tabler/icons-react";
-import { WedocAiDrawer } from "@/features/wedoc/wedoc-ai-drawer.tsx";
+import {
+  computeDockedLayout,
+  wedocAiOpenAtom,
+  wedocAiWidthAtom,
+  wedocBrowserOpenAtom,
+  wedocBrowserWidthAtom,
+  wedocViewportWidthAtom,
+} from "@/features/wedoc/wedoc-dock-atoms.ts";
 import { WedocLanModal } from "@/features/wedoc/wedoc-lan-modal.tsx";
 import {
   WedocWorkspacesModal,
@@ -75,7 +83,19 @@ export function AppHeader() {
   const toggleAside = useToggleAside();
   const [workspace] = useAtom(workspaceAtom);
   const aiChatEnabled = workspace?.settings?.ai?.chat === true;
-  const [aiDrawerOpened, setAiDrawerOpened] = useState(false);
+  const [aiDrawerOpened, setAiDrawerOpened] = useAtom(wedocAiOpenAtom);
+  const [aiWidth] = useAtom(wedocAiWidthAtom);
+  const [browserOpened, setBrowserOpened] = useAtom(wedocBrowserOpenAtom);
+  const [browserWidth] = useAtom(wedocBrowserWidthAtom);
+  const [viewportWidth] = useAtom(wedocViewportWidthAtom);
+  const dockLayout = computeDockedLayout({
+    viewportWidth,
+    aiOpen: aiDrawerOpened,
+    aiWidth,
+    browserOpen: browserOpened,
+    browserWidth,
+  });
+  const isCompactHeader = dockLayout.isHeaderCompact;
   const [lanModalOpened, setLanModalOpened] = useState(false);
   const [workspacesModalOpened, setWorkspacesModalOpened] = useState(false);
   const [workspacesTab, setWorkspacesTab] = useState<WorkspacesModalTab>("local");
@@ -85,7 +105,9 @@ export function AppHeader() {
   useEffect(() => {
     const onOpenGraph = () => navigate("/graph");
     const onOpenLan = () => setLanModalOpened(true);
-    const onOpenAi = () => setAiDrawerOpened(true);
+    const onOpenAi = () => setAiDrawerOpened((prev) => !prev);
+    const onToggleBrowser = () => setBrowserOpened((prev) => !prev);
+    const onOpenBrowser = () => setBrowserOpened(true);
     const onOpenWorkspaces = () => {
       setWorkspacesTab("local");
       setWorkspacesModalOpened(true);
@@ -115,12 +137,20 @@ export function AppHeader() {
         } else if (key === "e") {
           e.preventDefault();
           onOpenExport();
+        } else if (key === "b") {
+          e.preventDefault();
+          onToggleBrowser();
+        } else if (key === "a") {
+          e.preventDefault();
+          onOpenAi();
         }
       }
     };
     window.addEventListener("wedoc:open-graph", onOpenGraph);
     window.addEventListener("wedoc:open-lan-share", onOpenLan);
     window.addEventListener("wedoc:open-ai-drawer", onOpenAi);
+    window.addEventListener("wedoc:toggle-browser", onToggleBrowser);
+    window.addEventListener("wedoc:open-browser", onOpenBrowser);
     window.addEventListener("wedoc:open-workspaces", onOpenWorkspaces);
     window.addEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
     window.addEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
@@ -131,6 +161,8 @@ export function AppHeader() {
       window.removeEventListener("wedoc:open-graph", onOpenGraph);
       window.removeEventListener("wedoc:open-lan-share", onOpenLan);
       window.removeEventListener("wedoc:open-ai-drawer", onOpenAi);
+      window.removeEventListener("wedoc:toggle-browser", onToggleBrowser);
+      window.removeEventListener("wedoc:open-browser", onOpenBrowser);
       window.removeEventListener("wedoc:open-workspaces", onOpenWorkspaces);
       window.removeEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
       window.removeEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
@@ -138,7 +170,7 @@ export function AppHeader() {
       window.removeEventListener("wedoc:open-export", onOpenExport);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [navigate]);
+  }, [navigate, setAiDrawerOpened, setBrowserOpened]);
 
   const isPageRoute = location.pathname.includes("/p/");
 
@@ -191,42 +223,92 @@ export function AppHeader() {
             </Box>
           </Link>
 
-          <Group ml={50} gap={5} className={classes.links} visibleFrom="sm">
-            {items}
-          </Group>
+          {!isCompactHeader && (
+            <Group ml={28} gap={5} className={classes.links} visibleFrom="sm">
+              {items}
+            </Group>
+          )}
         </Group>
 
-        <div>
-          <Group visibleFrom="sm">
-            <SearchControl onClick={searchSpotlight.open} />
-          </Group>
-          <Group hiddenFrom="sm">
+        <div style={{ minWidth: 0 }}>
+          {!isCompactHeader ? (
+            <>
+              <Group visibleFrom="sm">
+                <SearchControl onClick={searchSpotlight.open} />
+              </Group>
+              <Group hiddenFrom="sm">
+                <SearchMobileControl onSearch={searchSpotlight.open} />
+              </Group>
+            </>
+          ) : (
             <SearchMobileControl onSearch={searchSpotlight.open} />
-          </Group>
+          )}
         </div>
 
-        <Group px={"sm"} gap="xs" wrap="nowrap">
-          <Button
-            size="compact-sm"
-            variant="default"
-            leftSection={<IconSparkles size={15} stroke={1.9} />}
-            onClick={() => setAiDrawerOpened(true)}
-            visibleFrom="sm"
+        <Group px={isCompactHeader ? 4 : "sm"} gap={6} wrap="nowrap">
+          <Tooltip label={aiDrawerOpened ? "Hide AI & MCP (Cmd+Shift+A)" : "Open AI & MCP (Cmd+Shift+A)"} withArrow>
+            {isCompactHeader ? (
+              <ActionIcon
+                size="md"
+                radius="md"
+                variant={aiDrawerOpened ? "filled" : "default"}
+                onClick={() => setAiDrawerOpened((prev) => !prev)}
+                aria-label="Toggle AI & MCP panel"
+              >
+                <IconSparkles size={15} stroke={1.9} />
+              </ActionIcon>
+            ) : (
+              <Button
+                size="compact-sm"
+                variant={aiDrawerOpened ? "filled" : "default"}
+                leftSection={<IconSparkles size={15} stroke={1.9} />}
+                onClick={() => setAiDrawerOpened((prev) => !prev)}
+                visibleFrom="sm"
+              >
+                AI &amp; MCP
+              </Button>
+            )}
+          </Tooltip>
+          <Tooltip
+            label={browserOpened ? "Close Edge Browser (Cmd+Shift+B)" : "Open Optional Edge Browser (Cmd+Shift+B)"}
+            withArrow
           >
-            AI &amp; MCP
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="default"
-            leftSection={<IconFolders size={15} stroke={1.9} />}
-            onClick={() => {
-              setWorkspacesTab("local");
-              setWorkspacesModalOpened(true);
-            }}
-            visibleFrom="sm"
-          >
-            Workspaces
-          </Button>
+            {isCompactHeader ? (
+              <ActionIcon
+                size="md"
+                radius="md"
+                variant={browserOpened ? "filled" : "default"}
+                onClick={() => setBrowserOpened((prev) => !prev)}
+                aria-label="Toggle Edge Browser panel"
+              >
+                <IconGlobe size={15} stroke={1.9} />
+              </ActionIcon>
+            ) : (
+              <Button
+                size="compact-sm"
+                variant={browserOpened ? "filled" : "default"}
+                leftSection={<IconGlobe size={15} stroke={1.9} />}
+                onClick={() => setBrowserOpened((prev) => !prev)}
+                visibleFrom="sm"
+              >
+                Browser
+              </Button>
+            )}
+          </Tooltip>
+          {!isCompactHeader && (
+            <Button
+              size="compact-sm"
+              variant="default"
+              leftSection={<IconFolders size={15} stroke={1.9} />}
+              onClick={() => {
+                setWorkspacesTab("local");
+                setWorkspacesModalOpened(true);
+              }}
+              visibleFrom="sm"
+            >
+              Workspaces
+            </Button>
+          )}
           {aiChatEnabled && (
             <>
               <UnstyledButton
@@ -287,10 +369,6 @@ export function AppHeader() {
           <TopMenu />
         </Group>
       </Group>
-      <WedocAiDrawer
-        opened={aiDrawerOpened}
-        onClose={() => setAiDrawerOpened(false)}
-      />
       <WedocLanModal
         opened={lanModalOpened}
         onClose={() => setLanModalOpened(false)}

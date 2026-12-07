@@ -13,8 +13,10 @@ import {
 } from "@mantine/core";
 import {
   IconCheck,
+  IconCrop,
   IconDownload,
   IconExternalLink,
+  IconFilePlus,
   IconFileTypePdf,
   IconGlobe,
   IconPhoto,
@@ -26,6 +28,8 @@ import { downloadWebFileToWorkspace } from "@/features/wedoc/wedoc-api";
 interface WedocChatMarkdownProps {
   content: string;
   onOpenUrlInBrowser?: (url: string, title?: string) => void;
+  onInsertImageToPage?: (img: { src: string; alt: string; sourceHref?: string }) => Promise<void> | void;
+  onCropImage?: (img: { src: string; alt: string; sourceHref?: string }) => void;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif|bmp|svg)(\?.*|#.*)?$/i;
@@ -140,38 +144,57 @@ function ViewableImageCard({
   alt,
   sourceHref,
   onOpenUrlInBrowser,
+  onInsertImageToPage,
+  onCropImage,
 }: {
   src: string;
   alt: string;
   sourceHref?: string;
   onOpenUrlInBrowser?: (url: string, title?: string) => void;
+  onInsertImageToPage?: (img: { src: string; alt: string; sourceHref?: string }) => Promise<void> | void;
+  onCropImage?: (img: { src: string; alt: string; sourceHref?: string }) => void;
 }) {
   const colorScheme = useComputedColorScheme("light");
   const isDark = colorScheme === "dark";
   const [zoomed, setZoomed] = useState(false);
-  const [useProxy, setUseProxy] = useState(false);
+  const isExternalHttp = /^https?:\/\//i.test(src);
+  // Route external URLs through WeDoc's SSRF-safe server image proxy by default so hotlink/CORS/Referer blocks never break chat images
+  const [useDirectFallback, setUseDirectFallback] = useState(false);
   const [failed, setFailed] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+  const [inserting, setInserting] = useState(false);
+  const [inserted, setInserted] = useState(false);
 
   useEffect(() => {
-    setUseProxy(false);
+    setUseDirectFallback(false);
     setFailed(false);
   }, [src]);
 
-  const isExternalHttp = /^https?:\/\//i.test(src);
   const displaySrc =
-    useProxy && isExternalHttp
+    isExternalHttp && !useDirectFallback
       ? `/api/wedoc/image-proxy?url=${encodeURIComponent(src)}`
       : src;
   const openTarget = sourceHref || src;
 
   const handleImageError = () => {
-    if (!useProxy && isExternalHttp) {
-      setUseProxy(true);
+    if (isExternalHttp && !useDirectFallback) {
+      setUseDirectFallback(true);
       return;
     }
     setFailed(true);
+  };
+
+  const handleInsert = async () => {
+    if (!onInsertImageToPage || inserting) return;
+    setInserting(true);
+    try {
+      await onInsertImageToPage({ src, alt, sourceHref });
+      setInserted(true);
+      setTimeout(() => setInserted(false), 2400);
+    } finally {
+      setInserting(false);
+    }
   };
 
   const handleDownload = async () => {
@@ -211,7 +234,7 @@ function ViewableImageCard({
           color="gray"
           onClick={() => {
             setFailed(false);
-            setUseProxy(true);
+            setUseDirectFallback(false);
           }}
           aria-label="Retry loading image"
         >
@@ -265,6 +288,35 @@ function ViewableImageCard({
             {alt || openTarget}
           </Text>
           <Group gap={4} wrap="nowrap">
+            {onCropImage && (
+              <Tooltip label="Crop & fit image to WeDoc page" withArrow>
+                <ActionIcon
+                  size="xs"
+                  radius="md"
+                  variant="subtle"
+                  color={isDark ? "gray" : "dark"}
+                  onClick={() => onCropImage({ src, alt, sourceHref })}
+                  aria-label="Crop and fit image"
+                >
+                  <IconCrop size={13} />
+                </ActionIcon>
+              </Tooltip>
+            )}
+            {onInsertImageToPage && (
+              <Tooltip label={inserted ? "Inserted into page" : "Insert image into active WeDoc page"} withArrow>
+                <ActionIcon
+                  size="xs"
+                  radius="md"
+                  variant={inserted ? "filled" : "subtle"}
+                  color={inserted ? "teal" : isDark ? "gray" : "dark"}
+                  loading={inserting}
+                  onClick={handleInsert}
+                  aria-label="Insert image into WeDoc page"
+                >
+                  {inserted ? <IconCheck size={13} /> : <IconFilePlus size={13} />}
+                </ActionIcon>
+              </Tooltip>
+            )}
             <Tooltip label="Zoom image" withArrow>
               <ActionIcon
                 size="xs"
@@ -516,6 +568,8 @@ function renderInline(
 export function WedocChatMarkdown({
   content,
   onOpenUrlInBrowser,
+  onInsertImageToPage,
+  onCropImage,
 }: WedocChatMarkdownProps) {
   const lines = String(content || "").split(/\r?\n/);
   const nodes: React.ReactNode[] = [];
@@ -551,6 +605,34 @@ export function WedocChatMarkdown({
       continue;
     }
 
+    // Extract raw HTML <img src="..." alt="..."> tags cleanly
+    if (trimmed.includes("<img")) {
+      const htmlImgRe = /<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>/gi;
+      const htmlImgs: Array<{ src: string; alt: string }> = [];
+      let hm: RegExpExecArray | null;
+      while ((hm = htmlImgRe.exec(trimmed)) !== null) {
+        if (isSafeRenderUrl(hm[1])) {
+          const altM = hm[0].match(/\balt=["']([^"']*)["']/i);
+          htmlImgs.push({ src: hm[1], alt: altM ? altM[1] : "" });
+        }
+      }
+      if (htmlImgs.length > 0) {
+        htmlImgs.forEach((im, j) => {
+          nodes.push(
+            <ViewableImageCard
+              key={`himg-${i}-${j}`}
+              alt={im.alt}
+              src={im.src}
+              onOpenUrlInBrowser={onOpenUrlInBrowser}
+              onInsertImageToPage={onInsertImageToPage}
+              onCropImage={onCropImage}
+            />,
+          );
+        });
+        continue;
+      }
+    }
+
     // Extract markdown images anywhere on the line (handles Wikimedia parentheses, titles, linked images, bullets)
     if (trimmed.includes("![")) {
       const { images, remainder } = extractMarkdownImagesFromLine(trimmed);
@@ -571,6 +653,8 @@ export function WedocChatMarkdown({
               src={im.src}
               sourceHref={im.sourceHref}
               onOpenUrlInBrowser={onOpenUrlInBrowser}
+              onInsertImageToPage={onInsertImageToPage}
+              onCropImage={onCropImage}
             />,
           );
         });
@@ -590,6 +674,8 @@ export function WedocChatMarkdown({
           alt=""
           src={trimmed}
           onOpenUrlInBrowser={onOpenUrlInBrowser}
+          onInsertImageToPage={onInsertImageToPage}
+          onCropImage={onCropImage}
         />,
       );
       continue;
@@ -607,6 +693,8 @@ export function WedocChatMarkdown({
             alt={mLabel}
             src={mUrl}
             onOpenUrlInBrowser={onOpenUrlInBrowser}
+            onInsertImageToPage={onInsertImageToPage}
+            onCropImage={onCropImage}
           />,
         );
         continue;

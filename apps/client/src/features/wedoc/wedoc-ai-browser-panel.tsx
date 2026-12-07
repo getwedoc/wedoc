@@ -3,6 +3,7 @@ import React, {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -13,6 +14,7 @@ import {
   Button,
   Group,
   Loader,
+  Menu,
   Stack,
   Text,
   TextInput,
@@ -20,19 +22,28 @@ import {
   useComputedColorScheme,
 } from "@mantine/core";
 import {
+  IconAlertCircle,
   IconArrowLeft,
   IconArrowRight,
   IconBookmarkPlus,
   IconCamera,
   IconCheck,
+  IconChevronDown,
+  IconChevronUp,
+  IconDotsVertical,
   IconExternalLink,
   IconFocus2,
   IconGlobe,
+  IconHome,
+  IconLock,
   IconPlayerStop,
+  IconPlus,
   IconRefresh,
   IconSearch,
   IconSparkles,
   IconX,
+  IconZoomIn,
+  IconZoomOut,
 } from "@tabler/icons-react";
 import {
   BrowsedPageResult,
@@ -69,6 +80,17 @@ export interface WedocBrowserHandle {
     cmd: BrowserBridgeCommand,
   ) => Promise<{ ok: boolean; data?: any; error?: string }>;
   clearOverlays: () => void;
+  openUrlInTab: (url: string, title?: string, newTab?: boolean) => void;
+}
+
+interface BrowserTab {
+  id: string;
+  url: string;
+  title: string;
+  loading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  error?: string | null;
 }
 
 interface WedocAiBrowserPanelProps {
@@ -76,15 +98,53 @@ interface WedocAiBrowserPanelProps {
   onNavigate: (url: string, title?: string) => void;
   onAskAiAboutPage: (info: { url: string; title: string; content: string }) => void;
   onSavedPage: (navigateTo: string) => void;
-  onScreenshotCaptured?: (shot: { viewUrl: string; sourceUrl: string; title: string; localPath?: string }) => void;
+  onScreenshotCaptured?: (shot: {
+    viewUrl: string;
+    sourceUrl: string;
+    title: string;
+    localPath?: string;
+  }) => void;
   onStopAi?: () => void;
   onClose: () => void;
+}
+
+const QUICK_BOOKMARKS = [
+  { label: "DuckDuckGo", url: "https://duckduckgo.com", desc: "Private Web Search" },
+  { label: "Europe PMC", url: "https://europepmc.org", desc: "Open Biomedical Papers" },
+  { label: "arXiv", url: "https://arxiv.org", desc: "Science & AI Preprints" },
+  { label: "Wikipedia", url: "https://en.wikipedia.org", desc: "Encyclopedia" },
+  { label: "GitHub", url: "https://github.com", desc: "Code & Docs" },
+  { label: "MDN Docs", url: "https://developer.mozilla.org", desc: "Web Standards" },
+];
+
+function createTab(url = "", title = "New Tab"): BrowserTab {
+  return {
+    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    url,
+    title: title || (url ? getDomainLabel(url) : "New Tab"),
+    loading: false,
+    canGoBack: false,
+    canGoForward: false,
+    error: null,
+  };
+}
+
+function getDomainLabel(rawUrl: string): string {
+  try {
+    const u = new URL(rawUrl);
+    return u.hostname.replace(/^www\./i, "");
+  } catch {
+    return rawUrl.slice(0, 28) || "New Tab";
+  }
 }
 
 function normalizeUserInputToUrlOrQuery(raw: string): { kind: "url" | "search"; value: string } {
   const trimmed = String(raw || "").trim();
   if (!trimmed) return { kind: "search", value: "" };
   if (/^https?:\/\//i.test(trimmed)) return { kind: "url", value: trimmed };
+  if (/^localhost(:\d+)?(\/.*)?$/i.test(trimmed)) {
+    return { kind: "url", value: `http://${trimmed}` };
+  }
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed) && !trimmed.includes(" ")) {
     return { kind: "url", value: `https://${trimmed}` };
   }
@@ -93,6 +153,257 @@ function normalizeUserInputToUrlOrQuery(raw: string): { kind: "url" | "search"; 
 
 function sleep(ms: number) {
   return new Promise((r) => setTimeout(r, ms));
+}
+
+/**
+ * Isolated per-tab Electron Chromium <webview> pane.
+ * Each open tab keeps its own independent Chromium page, history, scroll position, and DOM state
+ * so users can browse multiple topics across tabs with instant switching.
+ */
+function TabWebviewPane({
+  tab,
+  isActive,
+  isDark,
+  zoomFactor,
+  showElementTags,
+  aiActive,
+  onRegisterWebview,
+  onTabUpdate,
+  onUrlChangedByWebview,
+  onSwitchToReader,
+}: {
+  tab: BrowserTab;
+  isActive: boolean;
+  isDark: boolean;
+  zoomFactor: number;
+  showElementTags: boolean;
+  aiActive: boolean;
+  onRegisterWebview: (tabId: string, wv: any | null, ready: boolean) => void;
+  onTabUpdate: (tabId: string, patch: Partial<BrowserTab>) => void;
+  onUrlChangedByWebview: (tabId: string, url: string) => void;
+  onSwitchToReader: (url: string) => void;
+}) {
+  const wvRef = useRef<any>(null);
+  const readyRef = useRef(false);
+  const initialSrcRef = useRef<string>(tab.url);
+  const lastKnownUrlRef = useRef<string>(tab.url);
+  const pendingUrlRef = useRef<string | null>(null);
+
+  const safeLoadUrl = useCallback((targetUrl: string) => {
+    const clean = String(targetUrl || "").trim();
+    if (!clean) return;
+    const wv = wvRef.current;
+    if (!wv || !readyRef.current || typeof wv.loadURL !== "function") {
+      pendingUrlRef.current = clean;
+      return;
+    }
+    pendingUrlRef.current = null;
+    lastKnownUrlRef.current = clean;
+    onTabUpdate(tab.id, { error: null });
+    try {
+      Promise.resolve(wv.loadURL(clean)).catch(() => {});
+    } catch {}
+  }, [tab.id, onTabUpdate]);
+
+  // Navigate this tab's webview whenever the user types a new URL/search in this tab
+  useEffect(() => {
+    if (!tab.url || tab.url === "about:blank") return;
+    if (tab.url !== lastKnownUrlRef.current) {
+      safeLoadUrl(tab.url);
+    }
+  }, [tab.url, safeLoadUrl]);
+
+  // Apply zoom factor cleanly when active
+  useEffect(() => {
+    if (!readyRef.current || !wvRef.current) return;
+    try {
+      wvRef.current.setZoomFactor?.(zoomFactor);
+    } catch {}
+  }, [zoomFactor]);
+
+  // Sync element index badges on this tab when active
+  useEffect(() => {
+    if (!isActive || !readyRef.current || !wvRef.current?.executeJavaScript) return;
+    try {
+      if (!aiActive && !showElementTags) {
+        Promise.resolve(wvRef.current.executeJavaScript(clearOverlaysScript())).catch(() => {});
+      } else if (showElementTags) {
+        Promise.resolve(wvRef.current.executeJavaScript(buildDomSnapshotScript(true))).catch(() => {});
+      }
+    } catch {}
+  }, [isActive, aiActive, showElementTags]);
+
+  // Attach Electron <webview> lifecycle listeners once per tab mount
+  useEffect(() => {
+    const wv = wvRef.current;
+    if (!wv) return;
+
+    readyRef.current = false;
+    onRegisterWebview(tab.id, wv, false);
+
+    const onDomReady = () => {
+      readyRef.current = true;
+      onRegisterWebview(tab.id, wv, true);
+      onTabUpdate(tab.id, { error: null });
+      try {
+        wv.setZoomFactor?.(zoomFactor);
+      } catch {}
+      if (pendingUrlRef.current && pendingUrlRef.current !== lastKnownUrlRef.current) {
+        const queued = pendingUrlRef.current;
+        pendingUrlRef.current = null;
+        safeLoadUrl(queued);
+      }
+    };
+
+    const onStart = () => {
+      onTabUpdate(tab.id, { loading: true, error: null });
+    };
+
+    const onStop = () => {
+      readyRef.current = true;
+      onRegisterWebview(tab.id, wv, true);
+      let back = false;
+      let fwd = false;
+      try {
+        back = Boolean(wv.canGoBack?.());
+        fwd = Boolean(wv.canGoForward?.());
+      } catch {}
+      onTabUpdate(tab.id, { loading: false, canGoBack: back, canGoForward: fwd });
+    };
+
+    const onNav = (e: any) => {
+      let back = false;
+      let fwd = false;
+      try {
+        back = Boolean(wv.canGoBack?.());
+        fwd = Boolean(wv.canGoForward?.());
+      } catch {}
+      if (e?.url) {
+        lastKnownUrlRef.current = e.url;
+        onTabUpdate(tab.id, { url: e.url, canGoBack: back, canGoForward: fwd });
+        onUrlChangedByWebview(tab.id, e.url);
+      } else {
+        onTabUpdate(tab.id, { canGoBack: back, canGoForward: fwd });
+      }
+    };
+
+    const onTitle = (e: any) => {
+      if (e?.title) {
+        onTabUpdate(tab.id, { title: e.title });
+      }
+    };
+
+    const onFailLoad = (e: any) => {
+      if (e?.errorCode === -3 || e?.isMainFrame === false) return;
+      onTabUpdate(tab.id, {
+        loading: false,
+        error: e?.errorDescription
+          ? `Could not load page (${e.errorDescription}). Retry, try Reader mode, or open externally.`
+          : "This website could not be loaded here. Try Reader mode or Open in System Browser.",
+      });
+    };
+
+    const onGone = () => {
+      readyRef.current = false;
+      onRegisterWebview(tab.id, wv, false);
+      onTabUpdate(tab.id, {
+        loading: false,
+        error: "This browser tab stopped unexpectedly. Click Retry or open a new tab.",
+      });
+    };
+
+    wv.addEventListener("dom-ready", onDomReady);
+    wv.addEventListener("did-start-loading", onStart);
+    wv.addEventListener("did-stop-loading", onStop);
+    wv.addEventListener("did-navigate", onNav);
+    wv.addEventListener("did-navigate-in-page", onNav);
+    wv.addEventListener("page-title-updated", onTitle);
+    wv.addEventListener("did-fail-load", onFailLoad);
+    wv.addEventListener("render-process-gone", onGone);
+
+    return () => {
+      readyRef.current = false;
+      onRegisterWebview(tab.id, null, false);
+      wv.removeEventListener("dom-ready", onDomReady);
+      wv.removeEventListener("did-start-loading", onStart);
+      wv.removeEventListener("did-stop-loading", onStop);
+      wv.removeEventListener("did-navigate", onNav);
+      wv.removeEventListener("did-navigate-in-page", onNav);
+      wv.removeEventListener("page-title-updated", onTitle);
+      wv.removeEventListener("did-fail-load", onFailLoad);
+      wv.removeEventListener("render-process-gone", onGone);
+    };
+  }, [tab.id, onRegisterWebview, onTabUpdate, onUrlChangedByWebview, safeLoadUrl, zoomFactor]);
+
+  return (
+    <Box
+      style={{
+        display: isActive ? "flex" : "none",
+        flex: "1 1 0%",
+        minHeight: 0,
+        width: "100%",
+        height: "100%",
+        flexDirection: "column",
+        position: "relative",
+      }}
+    >
+      {tab.error && (
+        <Group
+          justify="space-between"
+          align="center"
+          px="sm"
+          py={6}
+          gap="xs"
+          style={{
+            flexShrink: 0,
+            background: isDark ? "rgba(239,68,68,0.16)" : "rgba(239,68,68,0.08)",
+            borderBottom: "1px solid rgba(239,68,68,0.28)",
+          }}
+        >
+          <Text size="xs" c="red" style={{ flex: 1 }}>
+            {tab.error}
+          </Text>
+          <Group gap={4} wrap="nowrap">
+            <Button
+              size="compact-xs"
+              radius="xl"
+              variant="default"
+              onClick={() => {
+                onTabUpdate(tab.id, { error: null });
+                if (tab.url) safeLoadUrl(tab.url);
+              }}
+            >
+              Retry
+            </Button>
+            <Button
+              size="compact-xs"
+              radius="xl"
+              variant="filled"
+              onClick={() => {
+                onTabUpdate(tab.id, { error: null });
+                if (tab.url) onSwitchToReader(tab.url);
+              }}
+            >
+              Reader Mode
+            </Button>
+          </Group>
+        </Group>
+      )}
+      {React.createElement("webview", {
+        ref: wvRef,
+        src: initialSrcRef.current,
+        partition: "persist:wedoc-browser",
+        allowpopups: "true",
+        style: {
+          width: "100%",
+          height: "100%",
+          flex: "1 1 0%",
+          border: "none",
+          background: "#ffffff",
+        },
+      })}
+    </Box>
+  );
 }
 
 export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowserPanelProps>(
@@ -104,86 +415,280 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     const isDark = colorScheme === "dark";
 
     const hasElectronWebview = Boolean((window as any)?.wedocDesktop?.hasWebview);
-    const webviewRef = useRef<any>(null);
-    const webviewReadyRef = useRef(false);
-    const webviewInitialUrlRef = useRef<string>("");
-    const lastKnownWebviewUrlRef = useRef<string>("");
-    const pendingUrlRef = useRef<string | null>(null);
+    const webviewMapRef = useRef<Map<string, { wv: any; ready: boolean }>>(new Map());
+    const addressInputRef = useRef<HTMLInputElement | null>(null);
+    const findInputRef = useRef<HTMLInputElement | null>(null);
+    const panelRootRef = useRef<HTMLDivElement | null>(null);
 
-    const [addressInput, setAddressInput] = useState(state.url || "");
-    const [loading, setLoading] = useState(false);
-    const [canGoBack, setCanGoBack] = useState(false);
-    const [canGoForward, setCanGoForward] = useState(false);
-    const [pageTitle, setPageTitle] = useState(state.title || "WeDoc Research Activity");
+    // Track last external URL synced from parent so user tab switches / new tabs / closes NEVER snap back!
+    const lastExternalUrlRef = useRef<string>(state.url || "");
+
+    // Multi-tab state — initialize with a real tab ID immediately
+    const initialTab = useMemo(
+      () =>
+        createTab(
+          state.url && state.url !== "about:blank" ? state.url : "",
+          state.url && state.url !== "about:blank"
+            ? state.title && state.title !== "WeDoc Research Activity"
+              ? state.title
+              : getDomainLabel(state.url)
+            : "New Tab",
+        ),
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+      [],
+    );
+
+    const [tabs, setTabs] = useState<BrowserTab[]>(() => [initialTab]);
+    const [activeTabId, setActiveTabId] = useState<string>(() => initialTab.id);
+    const activeTabIdRef = useRef<string>(initialTab.id);
+    activeTabIdRef.current = activeTabId;
+
+    const activeTab = useMemo(() => {
+      return tabs.find((t) => t.id === activeTabId) || tabs[0];
+    }, [tabs, activeTabId]);
+
+    const currentUrl = activeTab?.url || "";
+    const currentTitle = activeTab?.title || "New Tab";
+    const loading = Boolean(activeTab?.loading);
+    const canGoBack = Boolean(activeTab?.canGoBack);
+    const canGoForward = Boolean(activeTab?.canGoForward);
+
+    const [addressInput, setAddressInput] = useState(currentUrl);
+    const [homeSearchInput, setHomeSearchInput] = useState("");
+    const [readerLoading, setReaderLoading] = useState(false);
     const [saving, setSaving] = useState(false);
     const [savedOk, setSavedOk] = useState(false);
     const [capturingShot, setCapturingShot] = useState(false);
+    const [shotSavedFlash, setShotSavedFlash] = useState(false);
     const [readerMode, setReaderMode] = useState(!hasElectronWebview);
     const [showElementTags, setShowElementTags] = useState(false);
     const [lastAiAction, setLastAiAction] = useState("");
-    const [webviewError, setWebviewError] = useState<string | null>(null);
+    const [interactionNotice, setInteractionNotice] = useState<string | null>(null);
     const [readerData, setReaderData] = useState<BrowsedPageResult | null>(null);
     const [searchResults, setSearchResults] = useState<WebSearchResultItem[]>([]);
+    const [zoomFactor, setZoomFactor] = useState(1);
+    const [findOpen, setFindOpen] = useState(false);
+    const [findQuery, setFindQuery] = useState("");
 
     const showingLiveFrame = Boolean(state.aiActive && state.liveFrame);
-    const hasActiveUrl = Boolean(state.url && state.url !== "about:blank");
-    const showingWebview = hasElectronWebview && !readerMode && !showingLiveFrame && hasActiveUrl;
-    if (showingWebview && !webviewInitialUrlRef.current && state.url) {
-      webviewInitialUrlRef.current = state.url;
-      lastKnownWebviewUrlRef.current = state.url;
-    }
-    if (!showingWebview) {
-      webviewInitialUrlRef.current = "";
-    }
+    const hasActiveUrl = Boolean(currentUrl && currentUrl !== "about:blank");
 
-    const safeWebviewExec = useCallback((script: string): Promise<any> | null => {
-      if (!webviewReadyRef.current) return null;
-      const wv = webviewRef.current;
-      if (!wv || typeof wv.executeJavaScript !== "function") return null;
-      try {
-        return Promise.resolve(wv.executeJavaScript(script));
-      } catch {
-        return null;
+    const getActiveWebviewEntry = useCallback(() => {
+      return webviewMapRef.current.get(activeTabIdRef.current) || null;
+    }, []);
+
+    const handleRegisterWebview = useCallback((tabId: string, wv: any | null, ready: boolean) => {
+      if (!wv) {
+        webviewMapRef.current.delete(tabId);
+      } else {
+        webviewMapRef.current.set(tabId, { wv, ready });
       }
     }, []);
 
-    const safeWebviewLoadUrl = useCallback((targetUrl: string) => {
-      const clean = String(targetUrl || "").trim();
-      if (!clean) return;
-      const wv = webviewRef.current;
-      if (!wv || !webviewReadyRef.current || typeof wv.loadURL !== "function") {
-        pendingUrlRef.current = clean;
-        return;
-      }
-      pendingUrlRef.current = null;
-      lastKnownWebviewUrlRef.current = clean;
-      setWebviewError(null);
-      try {
-        Promise.resolve(wv.loadURL(clean)).catch(() => {});
-      } catch {}
+    const updateTabById = useCallback((tabId: string, patch: Partial<BrowserTab>) => {
+      setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, ...patch } : t)));
     }, []);
 
-    // Wait until the Electron <webview> guest has mounted & is ready for executeJavaScript
-    const waitForWebviewReady = useCallback(async (timeoutMs = 7000): Promise<any> => {
+    const syncParentUrl = useCallback(
+      (url: string, title?: string) => {
+        lastExternalUrlRef.current = url;
+        onNavigate(url, title);
+      },
+      [onNavigate],
+    );
+
+    const handleUrlChangedByWebview = useCallback(
+      (tabId: string, url: string) => {
+        if (tabId === activeTabIdRef.current) {
+          setAddressInput(url);
+          setInteractionNotice(null);
+          syncParentUrl(url);
+        }
+      },
+      [syncParentUrl],
+    );
+
+    const loadInReader = useCallback(
+      async (url: string, targetTabId?: string) => {
+        const tid = targetTabId || activeTabIdRef.current;
+        setReaderLoading(true);
+        setSearchResults([]);
+        try {
+          const res = await browserFetch(url);
+          setReaderData(res);
+          if (res.title) updateTabById(tid, { title: res.title });
+        } catch (err: any) {
+          setReaderData({
+            ok: false,
+            url,
+            finalUrl: url,
+            title: url,
+            description: "",
+            content: "",
+            excerpt: "",
+            links: [],
+            fetchedAt: new Date().toISOString(),
+            error: err?.message || "Could not load page.",
+          });
+        } finally {
+          setReaderLoading(false);
+        }
+      },
+      [updateTabById],
+    );
+
+    const openUrlInTab = useCallback(
+      (rawUrl: string, title?: string, openNewTab = false) => {
+        const clean = String(rawUrl || "").trim();
+        if (!clean) return;
+        setInteractionNotice(null);
+        setSearchResults([]);
+        setAddressInput(clean);
+
+        if (openNewTab) {
+          const next = createTab(clean, title || getDomainLabel(clean));
+          setTabs((prev) => [...prev.slice(-11), next]);
+          setActiveTabId(next.id);
+          activeTabIdRef.current = next.id;
+          syncParentUrl(clean, next.title);
+          if (readerMode || !hasElectronWebview) {
+            loadInReader(clean, next.id);
+          }
+        } else {
+          const tid = activeTabIdRef.current;
+          updateTabById(tid, {
+            url: clean,
+            title: title || getDomainLabel(clean),
+            error: null,
+          });
+          syncParentUrl(clean, title || getDomainLabel(clean));
+          if (readerMode || !hasElectronWebview) {
+            loadInReader(clean, tid);
+          }
+        }
+      },
+      [updateTabById, syncParentUrl, readerMode, hasElectronWebview, loadInReader],
+    );
+
+    const handleNewTab = useCallback(() => {
+      const next = createTab("", "New Tab");
+      setTabs((prev) => [...prev.slice(-11), next]);
+      setActiveTabId(next.id);
+      activeTabIdRef.current = next.id;
+      setAddressInput("");
+      setHomeSearchInput("");
+      setInteractionNotice(null);
+      setSearchResults([]);
+      setReaderData(null);
+      syncParentUrl("", "New Tab");
+      setTimeout(() => addressInputRef.current?.focus(), 60);
+    }, [syncParentUrl]);
+
+    const handleCloseTab = useCallback(
+      (tabId: string, e?: React.MouseEvent) => {
+        e?.stopPropagation();
+        webviewMapRef.current.delete(tabId);
+        setTabs((prev) => {
+          const idx = prev.findIndex((t) => t.id === tabId);
+          const remaining = prev.filter((t) => t.id !== tabId);
+          if (remaining.length === 0) {
+            const fresh = createTab("", "New Tab");
+            setActiveTabId(fresh.id);
+            activeTabIdRef.current = fresh.id;
+            setAddressInput("");
+            setHomeSearchInput("");
+            setInteractionNotice(null);
+            setSearchResults([]);
+            setReaderData(null);
+            syncParentUrl("", "New Tab");
+            return [fresh];
+          }
+          if (tabId === activeTabIdRef.current) {
+            const nextIdx = Math.min(Math.max(0, idx), remaining.length - 1);
+            const nextActive = remaining[nextIdx];
+            setActiveTabId(nextActive.id);
+            activeTabIdRef.current = nextActive.id;
+            setAddressInput(nextActive.url || "");
+            setInteractionNotice(null);
+            syncParentUrl(nextActive.url || "", nextActive.title);
+          }
+          return remaining;
+        });
+      },
+      [syncParentUrl],
+    );
+
+    const handleSwitchTab = useCallback(
+      (tab: BrowserTab) => {
+        setActiveTabId(tab.id);
+        activeTabIdRef.current = tab.id;
+        setAddressInput(tab.url || "");
+        setInteractionNotice(null);
+        setSearchResults([]);
+        syncParentUrl(tab.url || "", tab.title);
+        if ((readerMode || !hasElectronWebview) && tab.url) {
+          loadInReader(tab.url, tab.id);
+        }
+      },
+      [syncParentUrl, readerMode, hasElectronWebview, loadInReader],
+    );
+
+    // Sync ONLY genuinely new external URLs from parent (e.g. clicking a link in AI Chat).
+    // Never reacts to internal tab switches, new tabs, closes, or Home clicks!
+    useEffect(() => {
+      const incoming = String(state.url || "").trim();
+      if (!incoming || incoming === "about:blank") return;
+      if (incoming === lastExternalUrlRef.current) return;
+      lastExternalUrlRef.current = incoming;
+
+      setTabs((prev) => {
+        const existing = prev.find((t) => t.url === incoming);
+        if (existing) {
+          setActiveTabId(existing.id);
+          activeTabIdRef.current = existing.id;
+          setAddressInput(existing.url);
+          return prev;
+        }
+        const cur = prev.find((t) => t.id === activeTabIdRef.current) || prev[0];
+        const nextTitle =
+          state.title && state.title !== "WeDoc Research Activity"
+            ? state.title
+            : getDomainLabel(incoming);
+        // Reuse current tab if it's an empty New Tab; otherwise open in a new tab so topics stay separate!
+        if (cur && !cur.url) {
+          setAddressInput(incoming);
+          return prev.map((t) =>
+            t.id === cur.id ? { ...t, url: incoming, title: nextTitle, error: null } : t,
+          );
+        }
+        const created = createTab(incoming, nextTitle);
+        setActiveTabId(created.id);
+        activeTabIdRef.current = created.id;
+        setAddressInput(incoming);
+        return [...prev.slice(-11), created];
+      });
+    }, [state.url, state.title]);
+
+    const waitForActiveWebviewReady = useCallback(async (timeoutMs = 8000): Promise<any> => {
       const start = Date.now();
       while (Date.now() - start < timeoutMs) {
-        const wv = webviewRef.current;
-        if (wv && webviewReadyRef.current) return wv;
-        if (wv && typeof wv.executeJavaScript === "function") {
+        const entry = webviewMapRef.current.get(activeTabIdRef.current);
+        if (entry?.wv && entry.ready) return entry.wv;
+        if (entry?.wv && typeof entry.wv.executeJavaScript === "function") {
           try {
-            const url = wv.getURL?.();
+            const url = entry.wv.getURL?.();
             if (url) {
-              webviewReadyRef.current = true;
-              return wv;
+              webviewMapRef.current.set(activeTabIdRef.current, { wv: entry.wv, ready: true });
+              return entry.wv;
             }
           } catch {}
         }
         await sleep(100);
       }
-      return webviewRef.current;
+      return webviewMapRef.current.get(activeTabIdRef.current)?.wv || null;
     }, []);
 
-    const waitForStopLoading = useCallback((wv: any, maxMs = 9000): Promise<void> => {
+    const waitForStopLoading = useCallback((wv: any, maxMs = 9500): Promise<void> => {
       return new Promise((resolve) => {
         let done = false;
         const finish = () => {
@@ -202,17 +707,47 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       });
     }, []);
 
-    // Expose real browser-use human action executor to WeDocAiDrawer & MCP bridge
+    // Keyboard shortcuts when browser panel is focused
+    useEffect(() => {
+      const el = panelRootRef.current;
+      if (!el) return;
+      const onKey = (e: KeyboardEvent) => {
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+          e.preventDefault();
+          e.stopPropagation();
+          setFindOpen(true);
+          setTimeout(() => findInputRef.current?.focus(), 40);
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "l") {
+          e.preventDefault();
+          e.stopPropagation();
+          addressInputRef.current?.focus();
+          addressInputRef.current?.select();
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "t") {
+          e.preventDefault();
+          e.stopPropagation();
+          handleNewTab();
+        } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "w") {
+          e.preventDefault();
+          e.stopPropagation();
+          handleCloseTab(activeTabIdRef.current);
+        }
+      };
+      el.addEventListener("keydown", onKey);
+      return () => el.removeEventListener("keydown", onKey);
+    }, [handleNewTab, handleCloseTab]);
+
+    // Expose live browser-use human action & screenshot executor to AI Drawer & MCP bridge
     useImperativeHandle(
       ref,
       () => ({
+        openUrlInTab,
         clearOverlays: () => {
-          if (hasElectronWebview && !readerMode && webviewReadyRef.current) {
-            safeWebviewExec(clearOverlaysScript())?.catch(() => {});
+          const entry = getActiveWebviewEntry();
+          if (hasElectronWebview && !readerMode && entry?.ready && entry.wv?.executeJavaScript) {
+            Promise.resolve(entry.wv.executeJavaScript(clearOverlaysScript())).catch(() => {});
           }
         },
         executeCommand: async (cmd: BrowserBridgeCommand) => {
-          // Ensure Live View is active inside Electron for full browser-use control
           if (hasElectronWebview && readerMode) {
             setReaderMode(false);
             await sleep(250);
@@ -222,7 +757,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             if ((cmd.action === "navigate" || cmd.action === "extract") && cmd.args?.url) {
               const res = await browserFetch(String(cmd.args.url));
               setReaderData(res);
-              if (res.title) setPageTitle(res.title);
+              if (res.title) updateTabById(activeTabIdRef.current, { title: res.title });
               if (res.finalUrl) setAddressInput(res.finalUrl);
               return {
                 ok: res.ok,
@@ -239,18 +774,82 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             }
             return {
               ok: false,
-              error: "Interactive browser-use actions require WeDoc Desktop app.",
+              error: "Interactive browser actions require WeDoc Desktop app.",
             };
           }
 
-          const wv = await waitForWebviewReady(8000);
+          // If target URL is provided on navigate/screenshot and active tab is blank, mount its webview first
+          if ((cmd.action === "navigate" || cmd.action === "screenshot") && cmd.args?.url) {
+            const targetUrl = String(cmd.args.url).trim();
+            const curTab = tabs.find((t) => t.id === activeTabIdRef.current);
+            if (targetUrl && (!curTab?.url || curTab.url === "about:blank")) {
+              openUrlInTab(targetUrl, undefined, false);
+              await sleep(350);
+            }
+          }
+
+          const wv = await waitForActiveWebviewReady(8500);
           if (!wv || typeof wv.executeJavaScript !== "function") {
             return { ok: false, error: "Embedded Chromium browser is still initializing." };
           }
 
-          const overlaysOn = true;
+          const overlaysOn = cmd.action !== "screenshot";
 
           try {
+            if (cmd.action === "screenshot") {
+              const requestedUrl = String(cmd.args?.url || "").trim();
+              let activeWvUrl = "";
+              try {
+                activeWvUrl = wv.getURL?.() || "";
+              } catch {}
+
+              if (requestedUrl && activeWvUrl !== requestedUrl) {
+                setLastAiAction(`Opening ${requestedUrl} for screenshot...`);
+                const waitLoad = waitForStopLoading(wv, 10000);
+                try {
+                  await wv.loadURL(requestedUrl);
+                } catch {}
+                await waitLoad;
+                await sleep(750);
+              }
+
+              try {
+                await wv.executeJavaScript(clearOverlaysScript());
+              } catch {}
+              await sleep(120);
+
+              const snapMeta = await wv
+                .executeJavaScript(buildDomSnapshotScript(false))
+                .catch(() => null);
+              if (snapMeta?.hasChallengeNotice) {
+                setInteractionNotice(
+                  "This page shows a sign-in or human verification check. Complete it directly in the browser below, then click Capture Screenshot.",
+                );
+              }
+
+              if (typeof wv.capturePage !== "function") {
+                return { ok: false, error: "Live tab screenshot capture is unavailable." };
+              }
+              const nativeImg = await wv.capturePage();
+              const dataUrl = nativeImg?.toDataURL?.();
+              if (!dataUrl || dataUrl.length < 100) {
+                return { ok: false, error: "Captured live screenshot was empty." };
+              }
+              const finalUrl = snapMeta?.url || wv.getURL?.() || requestedUrl;
+              const finalTitle = snapMeta?.title || currentTitle || finalUrl;
+              setLastAiAction(`Captured live screenshot of ${finalTitle}`);
+              return {
+                ok: true,
+                data: {
+                  imageDataUrl: dataUrl,
+                  url: finalUrl,
+                  title: finalTitle,
+                  hasChallengeNotice: Boolean(snapMeta?.hasChallengeNotice),
+                  summary: `Captured live screenshot of "${finalTitle}"`,
+                },
+              };
+            }
+
             if (cmd.action === "navigate") {
               const targetUrl = String(cmd.args?.url || "").trim();
               if (!targetUrl) return { ok: false, error: "URL is required." };
@@ -264,20 +863,24 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
               if (currentWvUrl !== targetUrl) {
                 try {
                   await wv.loadURL(targetUrl);
-                } catch {
-                  try {
-                    wv.src = targetUrl;
-                  } catch {}
-                }
+                } catch {}
                 await waitLoad;
               }
               await sleep(650);
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
+              if (snap?.hasChallengeNotice) {
+                setInteractionNotice(
+                  "This website asks for human verification or sign-in. Complete it directly in the browser below, then click Ask AI or Capture Screenshot.",
+                );
+              }
               if (snap?.url) {
                 setAddressInput(snap.url);
-                onNavigate(snap.url, snap.title);
+                updateTabById(activeTabIdRef.current, {
+                  url: snap.url,
+                  title: snap.title || getDomainLabel(snap.url),
+                });
+                syncParentUrl(snap.url, snap.title);
               }
-              if (snap?.title) setPageTitle(snap.title);
               setLastAiAction(`Viewing: ${snap?.title || targetUrl}`);
               return {
                 ok: true,
@@ -293,7 +896,6 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
               if (!clickRes?.ok) {
                 return { ok: false, error: clickRes?.error || `Could not click [${idx}]` };
               }
-              // Wait briefly to see if click triggered navigation or SPA render
               await sleep(450);
               if (wv.isLoading?.()) {
                 await waitForStopLoading(wv, 8000);
@@ -302,11 +904,19 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 await sleep(450);
               }
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
+              if (snap?.hasChallengeNotice) {
+                setInteractionNotice(
+                  "Verification or sign-in required on this page. Complete it directly in the browser below to continue.",
+                );
+              }
               if (snap?.url) {
                 setAddressInput(snap.url);
-                onNavigate(snap.url, snap.title);
+                updateTabById(activeTabIdRef.current, {
+                  url: snap.url,
+                  title: snap.title || getDomainLabel(snap.url),
+                });
+                syncParentUrl(snap.url, snap.title);
               }
-              if (snap?.title) setPageTitle(snap.title);
               const label = clickRes.label || `#${idx}`;
               setLastAiAction(`Clicked [${idx}] "${label}"`);
               return {
@@ -336,9 +946,12 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
               if (snap?.url) {
                 setAddressInput(snap.url);
-                onNavigate(snap.url, snap.title);
+                updateTabById(activeTabIdRef.current, {
+                  url: snap.url,
+                  title: snap.title || getDomainLabel(snap.url),
+                });
+                syncParentUrl(snap.url, snap.title);
               }
-              if (snap?.title) setPageTitle(snap.title);
               setLastAiAction(
                 `Typed "${text.slice(0, 28)}" into [${idx}]${pressEnter ? " + Enter" : ""}`,
               );
@@ -397,7 +1010,11 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
               if (snap?.url) {
                 setAddressInput(snap.url);
-                onNavigate(snap.url, snap.title);
+                updateTabById(activeTabIdRef.current, {
+                  url: snap.url,
+                  title: snap.title || getDomainLabel(snap.url),
+                });
+                syncParentUrl(snap.url, snap.title);
               }
               setLastAiAction(`Back to ${snap?.title || "previous page"}`);
               return {
@@ -423,6 +1040,11 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             if (cmd.action === "inspect") {
               setLastAiAction("Inspecting page elements...");
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
+              if (snap?.hasChallengeNotice) {
+                setInteractionNotice(
+                  "This page requires human sign-in or verification. Complete it directly in the browser below.",
+                );
+              }
               setLastAiAction(`Indexed ${snap?.elements?.length || 0} elements`);
               return {
                 ok: true,
@@ -457,185 +1079,56 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
           }
         },
       }),
-      [hasElectronWebview, readerMode, onNavigate, waitForStopLoading, waitForWebviewReady],
+      [
+        hasElectronWebview,
+        readerMode,
+        tabs,
+        currentTitle,
+        openUrlInTab,
+        updateTabById,
+        syncParentUrl,
+        getActiveWebviewEntry,
+        waitForActiveWebviewReady,
+        waitForStopLoading,
+      ],
     );
 
-    // Clear DOM element badges automatically once AI stops controlling (unless user toggled Element Tags)
-    // CRITICAL: Must NEVER call wv.executeJavaScript() before Electron's dom-ready event,
-    // otherwise Electron throws synchronously and trips React's ErrorBoundary!
-    useEffect(() => {
-      if (!showingWebview || !webviewReadyRef.current) return;
-      if (!state.aiActive && !showElementTags) {
-        safeWebviewExec(clearOverlaysScript())?.catch(() => {});
-      } else if (showElementTags) {
-        safeWebviewExec(buildDomSnapshotScript(true))?.catch(() => {});
-      }
-    }, [state.aiActive, showElementTags, showingWebview, safeWebviewExec]);
+    const navigateFromInput = async (rawValue: string) => {
+      const parsed = normalizeUserInputToUrlOrQuery(rawValue);
+      if (!parsed.value) return;
 
-    // Sync incoming URL changes cleanly without remounting or racing Electron <webview>
-    useEffect(() => {
-      if (!state.url || state.url === "about:blank") return;
-      setAddressInput(state.url);
-      if (state.title) setPageTitle(state.title);
-      if (readerMode || !hasElectronWebview) {
-        loadInReader(state.url);
-      } else if (showingWebview && state.url !== lastKnownWebviewUrlRef.current) {
-        safeWebviewLoadUrl(state.url);
-      }
-    }, [state.url, readerMode, hasElectronWebview, showingWebview, safeWebviewLoadUrl]);
-
-    // Attach Electron <webview> lifecycle listeners safely whenever the <webview> is mounted
-    useEffect(() => {
-      if (!showingWebview) {
-        webviewReadyRef.current = false;
-        return;
-      }
-      const wv = webviewRef.current;
-      if (!wv) return;
-
-      webviewReadyRef.current = false;
-      setWebviewError(null);
-
-      const onDomReady = () => {
-        webviewReadyRef.current = true;
-        setWebviewError(null);
-        if (pendingUrlRef.current && pendingUrlRef.current !== lastKnownWebviewUrlRef.current) {
-          const queued = pendingUrlRef.current;
-          pendingUrlRef.current = null;
-          safeWebviewLoadUrl(queued);
-          return;
+      if (parsed.kind === "url") {
+        openUrlInTab(parsed.value, getDomainLabel(parsed.value), false);
+      } else {
+        if (hasElectronWebview && !readerMode) {
+          const searchUrl = `https://duckduckgo.com/?q=${encodeURIComponent(parsed.value)}`;
+          openUrlInTab(searchUrl, `${parsed.value} — Search`, false);
+        } else {
+          setReaderLoading(true);
+          setReaderData(null);
+          const res = await browserSearch(parsed.value, 8);
+          setSearchResults(res.results || []);
+          updateTabById(activeTabIdRef.current, { title: `Search: ${parsed.value}` });
+          setReaderLoading(false);
         }
-        if (showElementTags) {
-          safeWebviewExec(buildDomSnapshotScript(true))?.catch(() => {});
-        }
-      };
-      const onStart = () => {
-        setLoading(true);
-        setWebviewError(null);
-      };
-      const onStop = () => {
-        webviewReadyRef.current = true;
-        setLoading(false);
-        try {
-          setCanGoBack(Boolean(wv.canGoBack?.()));
-          setCanGoForward(Boolean(wv.canGoForward?.()));
-        } catch {}
-      };
-      const onNav = (e: any) => {
-        if (e?.url) {
-          lastKnownWebviewUrlRef.current = e.url;
-          setAddressInput(e.url);
-          onNavigate(e.url);
-        }
-        try {
-          setCanGoBack(Boolean(wv.canGoBack?.()));
-          setCanGoForward(Boolean(wv.canGoForward?.()));
-        } catch {}
-      };
-      const onTitle = (e: any) => {
-        if (e?.title) setPageTitle(e.title);
-      };
-      const onFailLoad = (e: any) => {
-        // Ignore ERR_ABORTED (-3) caused by redirects or fast navigation, and ignore subframe errors
-        if (e?.errorCode === -3 || e?.isMainFrame === false) return;
-        setLoading(false);
-        setWebviewError(
-          e?.errorDescription
-            ? `Could not load page (${e.errorDescription}). You can retry or switch to Reader mode.`
-            : "This website could not be loaded in Live View. Try Reader mode or Open externally.",
-        );
-      };
-      const onGone = () => {
-        webviewReadyRef.current = false;
-        setLoading(false);
-        setWebviewError("The browser tab stopped unexpectedly. Click Retry or switch to Reader mode.");
-      };
-
-      wv.addEventListener("dom-ready", onDomReady);
-      wv.addEventListener("did-start-loading", onStart);
-      wv.addEventListener("did-stop-loading", onStop);
-      wv.addEventListener("did-navigate", onNav);
-      wv.addEventListener("did-navigate-in-page", onNav);
-      wv.addEventListener("page-title-updated", onTitle);
-      wv.addEventListener("did-fail-load", onFailLoad);
-      wv.addEventListener("render-process-gone", onGone);
-
-      return () => {
-        webviewReadyRef.current = false;
-        wv.removeEventListener("dom-ready", onDomReady);
-        wv.removeEventListener("did-start-loading", onStart);
-        wv.removeEventListener("did-stop-loading", onStop);
-        wv.removeEventListener("did-navigate", onNav);
-        wv.removeEventListener("did-navigate-in-page", onNav);
-        wv.removeEventListener("page-title-updated", onTitle);
-        wv.removeEventListener("did-fail-load", onFailLoad);
-        wv.removeEventListener("render-process-gone", onGone);
-      };
-    }, [showingWebview, safeWebviewExec, safeWebviewLoadUrl]);
-
-    const loadInReader = async (url: string) => {
-      setLoading(true);
-      setSearchResults([]);
-      try {
-        const res = await browserFetch(url);
-        setReaderData(res);
-        if (res.title) setPageTitle(res.title);
-      } catch (err: any) {
-        setReaderData({
-          ok: false,
-          url,
-          finalUrl: url,
-          title: url,
-          description: "",
-          content: "",
-          excerpt: "",
-          links: [],
-          fetchedAt: new Date().toISOString(),
-          error: err?.message || "Could not load page.",
-        });
-      } finally {
-        setLoading(false);
       }
     };
 
     const handleGo = async (e?: React.FormEvent) => {
       if (e) e.preventDefault();
       if (!addressInput.trim()) return;
-      const parsed = normalizeUserInputToUrlOrQuery(addressInput);
-      if (!parsed.value) return;
-      if (parsed.kind === "url") {
-        setSearchResults([]);
-        setWebviewError(null);
-        onNavigate(parsed.value);
-        if (hasElectronWebview && !readerMode) {
-          if (webviewReadyRef.current) {
-            safeWebviewLoadUrl(parsed.value);
-          }
-        } else {
-          await loadInReader(parsed.value);
-        }
-      } else {
-        if (hasElectronWebview && !readerMode) {
-          const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(parsed.value)}`;
-          setAddressInput(searchUrl);
-          setWebviewError(null);
-          onNavigate(searchUrl, `Search: ${parsed.value}`);
-          if (webviewReadyRef.current) {
-            safeWebviewLoadUrl(searchUrl);
-          }
-        } else {
-          setLoading(true);
-          setReaderData(null);
-          const res = await browserSearch(parsed.value, 8);
-          setSearchResults(res.results || []);
-          setPageTitle(`Search: ${parsed.value}`);
-          setLoading(false);
-        }
-      }
+      await navigateFromInput(addressInput);
+    };
+
+    const handleHomeSearch = async (e: React.FormEvent) => {
+      e.preventDefault();
+      if (!homeSearchInput.trim()) return;
+      await navigateFromInput(homeSearchInput);
+      setHomeSearchInput("");
     };
 
     const handleOpenExternal = () => {
-      const target = state.url || addressInput;
+      const target = currentUrl || addressInput;
       if (!target) return;
       if ((window as any)?.wedocDesktop?.openExternal) {
         (window as any).wedocDesktop.openExternal(target);
@@ -645,14 +1138,15 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     };
 
     const extractLiveContent = async () => {
-      const target = state.url || addressInput;
-      if (hasElectronWebview && !readerMode && webviewReadyRef.current && webviewRef.current?.executeJavaScript) {
+      const target = currentUrl || addressInput;
+      const entry = getActiveWebviewEntry();
+      if (hasElectronWebview && !readerMode && entry?.ready && entry.wv?.executeJavaScript) {
         try {
-          const live = await webviewRef.current.executeJavaScript(extractPageScript());
+          const live = await entry.wv.executeJavaScript(extractPageScript());
           if (live?.ok && live.content) {
             return {
               url: live.url || target,
-              title: live.title || pageTitle || target,
+              title: live.title || currentTitle || target,
               content: live.content,
             };
           }
@@ -664,13 +1158,13 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
           : await browserFetch(target);
       return {
         url: fetched.finalUrl || target,
-        title: fetched.title || pageTitle || target,
+        title: fetched.title || currentTitle || target,
         content: fetched.content || fetched.excerpt || "",
       };
     };
 
     const handleSaveToWedoc = async () => {
-      const target = state.url || addressInput;
+      const target = currentUrl || addressInput;
       if (!target || saving) return;
       setSaving(true);
       setSavedOk(false);
@@ -692,27 +1186,37 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     };
 
     const handleCaptureScreenshot = async () => {
-      const target = state.url || addressInput;
+      const target = currentUrl || addressInput;
       if ((!target && !state.liveFrame) || capturingShot) return;
       setCapturingShot(true);
       try {
-        let imageDataUrl: string | undefined = state.liveFrame || undefined;
-        if (!imageDataUrl && hasElectronWebview && !readerMode && webviewReadyRef.current && webviewRef.current?.capturePage) {
+        let imageDataUrl: string | undefined =
+          state.aiActive && state.liveFrame ? state.liveFrame : undefined;
+        const entry = getActiveWebviewEntry();
+        if (!imageDataUrl && hasElectronWebview && !readerMode && entry?.ready && entry.wv?.capturePage) {
           try {
-            const nativeImg = await webviewRef.current.capturePage();
+            if (showElementTags) {
+              await entry.wv.executeJavaScript(clearOverlaysScript());
+            }
+            const nativeImg = await entry.wv.capturePage();
             if (nativeImg?.toDataURL) imageDataUrl = nativeImg.toDataURL();
+            if (showElementTags) {
+              Promise.resolve(entry.wv.executeJavaScript(buildDomSnapshotScript(true))).catch(() => {});
+            }
           } catch {}
         }
         const res = await captureWebScreenshot({
           imageDataUrl,
           url: target || undefined,
-          caption: pageTitle || target || "web-screenshot",
+          caption: currentTitle || target || "web-screenshot",
         });
         if (res?.ok && res.viewUrl) {
+          setShotSavedFlash(true);
+          setTimeout(() => setShotSavedFlash(false), 2200);
           onScreenshotCaptured?.({
             viewUrl: res.viewUrl,
             sourceUrl: res.sourceUrl || target,
-            title: pageTitle || target || "Screenshot",
+            title: currentTitle || target || "Screenshot",
             localPath: res.localPath,
           });
         }
@@ -722,166 +1226,181 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     };
 
     const handleAskAboutCurrent = async () => {
-      setLoading(true);
-      try {
-        const live = await extractLiveContent();
-        onAskAiAboutPage(live);
-      } finally {
-        setLoading(false);
-      }
+      if (!hasActiveUrl) return;
+      const live = await extractLiveContent();
+      onAskAiAboutPage(live);
     };
+
+    const runFindInPage = (direction: "next" | "prev" = "next") => {
+      const q = findQuery.trim();
+      const entry = getActiveWebviewEntry();
+      if (!entry?.ready || typeof entry.wv?.findInPage !== "function") return;
+      if (!q) {
+        try {
+          entry.wv.stopFindInPage?.("clearSelection");
+        } catch {}
+        return;
+      }
+      try {
+        entry.wv.findInPage(q, { forward: direction === "next", findNext: true });
+      } catch {}
+    };
+
+    const closeFindBar = () => {
+      setFindOpen(false);
+      setFindQuery("");
+      try {
+        const entry = getActiveWebviewEntry();
+        if (entry?.ready) entry.wv?.stopFindInPage?.("clearSelection");
+      } catch {}
+    };
+
+    const isHttps = /^https:\/\//i.test(addressInput);
+    const liveWebviewTabs = useMemo(
+      () =>
+        hasElectronWebview && !readerMode
+          ? tabs.filter((t) => Boolean(t.url && t.url !== "about:blank"))
+          : [],
+      [hasElectronWebview, readerMode, tabs],
+    );
 
     return (
       <Box
+        ref={panelRootRef}
+        tabIndex={-1}
         style={{
           display: "flex",
           flexDirection: "column",
           height: "100%",
+          width: "100%",
           minHeight: 0,
-          borderRight: isDark
-            ? "1px solid rgba(255,255,255,0.1)"
-            : "1px solid rgba(15,23,42,0.09)",
+          minWidth: 0,
+          outline: "none",
+          background: isDark ? "#111116" : "#ffffff",
         }}
       >
-        {/* Benji Browser Top Chrome */}
-        <Box
-          px="sm"
-          py={8}
-          style={{
-            flexShrink: 0,
-            borderBottom: isDark
-              ? "1px solid rgba(255,255,255,0.08)"
-              : "1px solid rgba(15,23,42,0.07)",
-          }}
-        >
-          <Group justify="space-between" align="center" wrap="nowrap" gap={6} mb={6}>
-            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
-              <IconGlobe size={15} />
-              <Text size="xs" fw={700} truncate>
-                WeDoc Research Browser
-              </Text>
-              {state.aiActive ? (
-                <Badge
-                  size="xs"
-                  radius="xl"
-                  variant="light"
-                  color="violet"
-                  leftSection={
-                    <NeuralThinkingVisualizer
-                      active={true}
-                      variant="badge"
-                      dark={isDark}
-                      width={18}
-                      height={14}
-                    />
+        {/* 1. Native-Style Multi-Tab Strip */}
+        <Box className="wedoc-browser-tabstrip" style={{ flexShrink: 0 }}>
+          {tabs.map((tab) => {
+            const isActive = tab.id === activeTab?.id;
+            return (
+              <div
+                key={tab.id}
+                className="wedoc-browser-tab"
+                data-active={isActive ? "true" : "false"}
+                onClick={() => handleSwitchTab(tab)}
+                onMouseDown={(e) => {
+                  // Middle-click closes tab like Chrome/Arc
+                  if (e.button === 1) {
+                    e.preventDefault();
+                    handleCloseTab(tab.id);
                   }
+                }}
+                title={tab.url || tab.title}
+              >
+                {tab.loading ? (
+                  <Loader size={11} />
+                ) : (
+                  <IconGlobe size={12} style={{ flexShrink: 0, opacity: 0.72 }} />
+                )}
+                <Text size="xs" truncate style={{ flex: 1, minWidth: 0, fontSize: 11.5 }}>
+                  {tab.title || "New Tab"}
+                </Text>
+                <ActionIcon
+                  size={16}
+                  radius="xl"
+                  variant="subtle"
+                  color={isDark ? "gray" : "dark"}
+                  onClick={(e) => handleCloseTab(tab.id, e)}
+                  aria-label="Close tab"
+                  style={{ opacity: isActive ? 0.85 : 0.5 }}
                 >
-                  {state.liveFrame ? "Deep Research Live" : "AI Controlling"}
-                </Badge>
-              ) : (
-                <Badge size="xs" radius="xl" variant="default">
-                  Live Chromium
-                </Badge>
-              )}
-            </Group>
+                  <IconX size={10} />
+                </ActionIcon>
+              </div>
+            );
+          })}
 
-            <Group gap={4} wrap="nowrap">
-              {state.aiActive && onStopAi && (
+          <Tooltip label="New Tab (Cmd+T)" withArrow>
+            <ActionIcon
+              size={24}
+              radius="md"
+              variant="subtle"
+              color={isDark ? "gray" : "dark"}
+              onClick={handleNewTab}
+              aria-label="New browser tab"
+              style={{ flexShrink: 0, marginBottom: 4 }}
+            >
+              <IconPlus size={13} />
+            </ActionIcon>
+          </Tooltip>
+
+          <Box style={{ flex: 1 }} />
+
+          {state.aiActive && (
+            <Group gap={5} wrap="nowrap" style={{ flexShrink: 0, marginBottom: 4, marginRight: 4 }}>
+              <Badge
+                size="xs"
+                radius="xl"
+                variant="light"
+                color="violet"
+                leftSection={
+                  <NeuralThinkingVisualizer
+                    active={true}
+                    variant="badge"
+                    dark={isDark}
+                    width={16}
+                    height={12}
+                  />
+                }
+              >
+                AI Active
+              </Badge>
+              {onStopAi && (
                 <Tooltip label="Pause AI & take manual control" withArrow>
-                  <Button
-                    size="compact-xs"
+                  <ActionIcon
+                    size={22}
                     radius="xl"
                     variant="default"
-                    leftSection={<IconPlayerStop size={11} />}
                     onClick={onStopAi}
+                    aria-label="Stop AI browser control"
                   >
-                    Take Over
-                  </Button>
-                </Tooltip>
-              )}
-              {hasElectronWebview && !readerMode && (
-                <Tooltip label="Show interactive element indices [1..N]" withArrow>
-                  <ActionIcon
-                    size="sm"
-                    radius="md"
-                    variant={showElementTags ? "filled" : "subtle"}
-                    color={isDark ? "gray" : "dark"}
-                    onClick={() => setShowElementTags((prev) => !prev)}
-                    aria-label="Toggle element index badges"
-                  >
-                    <IconFocus2 size={14} />
+                    <IconPlayerStop size={11} />
                   </ActionIcon>
                 </Tooltip>
               )}
-              {hasElectronWebview && (
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant={readerMode ? "filled" : "default"}
-                  onClick={() => {
-                    const next = !readerMode;
-                    setReaderMode(next);
-                    if (next && state.url) loadInReader(state.url);
-                  }}
-                >
-                  {readerMode ? "Reader" : "Live"}
-                </Button>
-              )}
-              <Tooltip label="Take screenshot & save to workspace" withArrow>
-                <ActionIcon
-                  size="sm"
-                  radius="md"
-                  variant="subtle"
-                  color={isDark ? "gray" : "dark"}
-                  loading={capturingShot}
-                  disabled={!state.url && !state.liveFrame}
-                  onClick={handleCaptureScreenshot}
-                  aria-label="Take screenshot of current webpage"
-                >
-                  <IconCamera size={14} />
-                </ActionIcon>
-              </Tooltip>
-              <Tooltip label="Send current live page to AI chat" withArrow>
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant="default"
-                  leftSection={<IconSparkles size={12} />}
-                  onClick={handleAskAboutCurrent}
-                >
-                  Ask AI
-                </Button>
-              </Tooltip>
-              <Tooltip label="Save live webpage into WeDoc" withArrow>
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant="filled"
-                  loading={saving}
-                  leftSection={savedOk ? <IconCheck size={12} /> : <IconBookmarkPlus size={12} />}
-                  onClick={handleSaveToWedoc}
-                >
-                  {savedOk ? "Saved" : "Save"}
-                </Button>
-              </Tooltip>
-              <Tooltip label="Close Browser" withArrow>
-                <ActionIcon
-                  size="sm"
-                  radius="md"
-                  variant="subtle"
-                  color={isDark ? "gray" : "dark"}
-                  onClick={onClose}
-                  aria-label="Close Browser"
-                >
-                  <IconX size={14} />
-                </ActionIcon>
-              </Tooltip>
             </Group>
-          </Group>
+          )}
 
-          {/* Address & Navigation Row */}
+          <Tooltip label="Close Edge Browser (Cmd+Shift+B)" withArrow>
+            <ActionIcon
+              size={24}
+              radius="md"
+              variant="subtle"
+              color={isDark ? "gray" : "dark"}
+              onClick={onClose}
+              aria-label="Close Browser Panel"
+              style={{ flexShrink: 0, marginBottom: 4 }}
+            >
+              <IconX size={14} />
+            </ActionIcon>
+          </Tooltip>
+        </Box>
+
+        {/* 2. Clean Normal Browser Navigation & Omnibox Bar */}
+        <Box
+          px={8}
+          py={6}
+          style={{
+            flexShrink: 0,
+            background: isDark ? "#17171d" : "#ffffff",
+            borderBottom: isDark
+              ? "1px solid rgba(255,255,255,0.09)"
+              : "1px solid rgba(15,23,42,0.09)",
+          }}
+        >
           <form onSubmit={handleGo}>
-            <Group gap={5} wrap="nowrap">
+            <Group gap={4} wrap="nowrap" align="center">
               <ActionIcon
                 size="sm"
                 radius="md"
@@ -890,7 +1409,8 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 disabled={!hasElectronWebview || readerMode || !canGoBack}
                 onClick={() => {
                   try {
-                    if (webviewReadyRef.current) webviewRef.current?.goBack?.();
+                    const entry = getActiveWebviewEntry();
+                    if (entry?.ready) entry.wv?.goBack?.();
                   } catch {}
                 }}
                 aria-label="Back"
@@ -905,7 +1425,8 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 disabled={!hasElectronWebview || readerMode || !canGoForward}
                 onClick={() => {
                   try {
-                    if (webviewReadyRef.current) webviewRef.current?.goForward?.();
+                    const entry = getActiveWebviewEntry();
+                    if (entry?.ready) entry.wv?.goForward?.();
                   } catch {}
                 }}
                 aria-label="Forward"
@@ -918,73 +1439,322 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 variant="subtle"
                 color={isDark ? "gray" : "dark"}
                 onClick={() => {
+                  const entry = getActiveWebviewEntry();
+                  if (loading && hasElectronWebview && !readerMode && entry?.ready) {
+                    try {
+                      entry.wv?.stop?.();
+                    } catch {}
+                    updateTabById(activeTabIdRef.current, { loading: false });
+                    return;
+                  }
                   if (hasElectronWebview && !readerMode) {
                     try {
-                      if (webviewReadyRef.current) webviewRef.current?.reload?.();
-                      else if (state.url) safeWebviewLoadUrl(state.url);
+                      if (entry?.ready) entry.wv?.reload?.();
                     } catch {}
-                  } else if (state.url) {
-                    loadInReader(state.url);
+                  } else if (currentUrl) {
+                    loadInReader(currentUrl);
                   }
                 }}
-                aria-label="Reload"
+                aria-label={loading ? "Stop loading" : "Reload"}
               >
-                {loading ? <Loader size={12} /> : <IconRefresh size={14} />}
+                {loading || readerLoading ? <IconX size={13} /> : <IconRefresh size={14} />}
               </ActionIcon>
-
-              <TextInput
-                size="xs"
-                radius="xl"
-                style={{ flex: 1 }}
-                leftSection={<IconSearch size={12} />}
-                placeholder="Type any website URL or search..."
-                value={addressInput}
-                onChange={(e) => setAddressInput(e.currentTarget.value)}
-              />
-
-              <Tooltip label="Open in System Browser" withArrow>
+              <Tooltip label="New Tab / Start Page" withArrow>
                 <ActionIcon
                   size="sm"
                   radius="md"
                   variant="subtle"
                   color={isDark ? "gray" : "dark"}
-                  onClick={handleOpenExternal}
-                  aria-label="Open in system browser"
+                  onClick={() => {
+                    webviewMapRef.current.delete(activeTabIdRef.current);
+                    updateTabById(activeTabIdRef.current, {
+                      url: "",
+                      title: "New Tab",
+                      loading: false,
+                      canGoBack: false,
+                      canGoForward: false,
+                      error: null,
+                    });
+                    setAddressInput("");
+                    setHomeSearchInput("");
+                    setInteractionNotice(null);
+                    setReaderData(null);
+                    setSearchResults([]);
+                    syncParentUrl("", "New Tab");
+                  }}
+                  aria-label="Home"
                 >
-                  <IconExternalLink size={14} />
+                  <IconHome size={14} />
                 </ActionIcon>
               </Tooltip>
+
+              {/* Unified Omnibox */}
+              <TextInput
+                ref={addressInputRef}
+                size="xs"
+                radius="xl"
+                style={{ flex: 1, minWidth: 0 }}
+                leftSection={
+                  isHttps ? (
+                    <IconLock size={12} style={{ opacity: 0.7 }} />
+                  ) : (
+                    <IconSearch size={12} style={{ opacity: 0.65 }} />
+                  )
+                }
+                rightSection={
+                  addressInput ? (
+                    <ActionIcon
+                      size="xs"
+                      radius="xl"
+                      variant="subtle"
+                      color="gray"
+                      onClick={() => {
+                        setAddressInput("");
+                        addressInputRef.current?.focus();
+                      }}
+                      aria-label="Clear URL"
+                    >
+                      <IconX size={11} />
+                    </ActionIcon>
+                  ) : null
+                }
+                placeholder="Search or enter website URL..."
+                value={addressInput}
+                onChange={(e) => setAddressInput(e.currentTarget.value)}
+                onFocus={(e) => e.currentTarget.select()}
+                styles={{
+                  input: {
+                    background: isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.045)",
+                    borderColor: isDark ? "rgba(255,255,255,0.1)" : "rgba(15,23,42,0.1)",
+                    fontSize: 12,
+                  },
+                }}
+              />
+
+              {/* Key Action Controls */}
+              <Tooltip label="Take live screenshot & send to AI / Workspace" withArrow>
+                <ActionIcon
+                  size="sm"
+                  radius="md"
+                  variant={shotSavedFlash ? "filled" : "subtle"}
+                  color={shotSavedFlash ? "teal" : isDark ? "gray" : "dark"}
+                  loading={capturingShot}
+                  disabled={!hasActiveUrl && !state.liveFrame}
+                  onClick={handleCaptureScreenshot}
+                  aria-label="Capture live webpage screenshot"
+                >
+                  {shotSavedFlash ? <IconCheck size={14} /> : <IconCamera size={14} />}
+                </ActionIcon>
+              </Tooltip>
+
+              <Tooltip label="Send current live page to AI chat" withArrow>
+                <ActionIcon
+                  size="sm"
+                  radius="md"
+                  variant="subtle"
+                  color={isDark ? "gray" : "dark"}
+                  disabled={!hasActiveUrl}
+                  onClick={handleAskAboutCurrent}
+                  aria-label="Ask AI about this page"
+                >
+                  <IconSparkles size={14} />
+                </ActionIcon>
+              </Tooltip>
+
+              <Tooltip label="Save webpage as WeDoc note" withArrow>
+                <ActionIcon
+                  size="sm"
+                  radius="md"
+                  variant={savedOk ? "filled" : "subtle"}
+                  color={savedOk ? "teal" : isDark ? "gray" : "dark"}
+                  loading={saving}
+                  disabled={!hasActiveUrl}
+                  onClick={handleSaveToWedoc}
+                  aria-label="Save page to WeDoc"
+                >
+                  {savedOk ? <IconCheck size={14} /> : <IconBookmarkPlus size={14} />}
+                </ActionIcon>
+              </Tooltip>
+
+              {/* Browser Tools Menu */}
+              <Menu position="bottom-end" withinPortal shadow="md" width={220}>
+                <Menu.Target>
+                  <ActionIcon
+                    size="sm"
+                    radius="md"
+                    variant="subtle"
+                    color={isDark ? "gray" : "dark"}
+                    aria-label="Browser options"
+                  >
+                    <IconDotsVertical size={14} />
+                  </ActionIcon>
+                </Menu.Target>
+                <Menu.Dropdown>
+                  <Menu.Label>View & Navigation</Menu.Label>
+                  {hasElectronWebview && !readerMode && (
+                    <Box px={10} py={4}>
+                      <Group justify="space-between" align="center">
+                        <Text size="xs" c="dimmed">
+                          Zoom
+                        </Text>
+                        <Group gap={4}>
+                          <ActionIcon
+                            size="xs"
+                            variant="default"
+                            onClick={() => setZoomFactor((z) => Math.max(0.6, +(z - 0.1).toFixed(2)))}
+                            aria-label="Zoom out"
+                          >
+                            <IconZoomOut size={12} />
+                          </ActionIcon>
+                          <Button
+                            size="compact-xs"
+                            variant="subtle"
+                            onClick={() => setZoomFactor(1)}
+                            px={6}
+                          >
+                            {Math.round(zoomFactor * 100)}%
+                          </Button>
+                          <ActionIcon
+                            size="xs"
+                            variant="default"
+                            onClick={() => setZoomFactor((z) => Math.min(1.6, +(z + 0.1).toFixed(2)))}
+                            aria-label="Zoom in"
+                          >
+                            <IconZoomIn size={12} />
+                          </ActionIcon>
+                        </Group>
+                      </Group>
+                    </Box>
+                  )}
+                  {hasElectronWebview && !readerMode && (
+                    <Menu.Item
+                      leftSection={<IconSearch size={13} />}
+                      onClick={() => {
+                        setFindOpen(true);
+                        setTimeout(() => findInputRef.current?.focus(), 40);
+                      }}
+                    >
+                      Find in Page (Cmd+F)
+                    </Menu.Item>
+                  )}
+                  {hasElectronWebview && !readerMode && (
+                    <Menu.Item
+                      leftSection={<IconFocus2 size={13} />}
+                      onClick={() => setShowElementTags((prev) => !prev)}
+                    >
+                      {showElementTags ? "Hide AI Element Tags" : "Show AI Element Tags [1..N]"}
+                    </Menu.Item>
+                  )}
+                  {hasElectronWebview && (
+                    <Menu.Item
+                      leftSection={<IconGlobe size={13} />}
+                      onClick={() => {
+                        const next = !readerMode;
+                        setReaderMode(next);
+                        if (next && currentUrl) loadInReader(currentUrl);
+                      }}
+                    >
+                      {readerMode ? "Switch to Live Chromium" : "Switch to Reader Mode"}
+                    </Menu.Item>
+                  )}
+                  <Menu.Divider />
+                  <Menu.Item
+                    leftSection={<IconExternalLink size={13} />}
+                    disabled={!hasActiveUrl}
+                    onClick={handleOpenExternal}
+                  >
+                    Open in System Browser
+                  </Menu.Item>
+                </Menu.Dropdown>
+              </Menu>
             </Group>
           </form>
 
-          {/* Visited Source Trail */}
-          {Array.isArray(state.visited) && state.visited.length > 0 && (
-            <Group gap={5} mt={6} wrap="wrap" align="center">
-              {state.visited.slice(-5).map((item, idx) => (
-                <Button
-                  key={item?.url || idx}
-                  size="compact-xs"
-                  radius="xl"
-                  variant={state.url === item.url ? "filled" : "default"}
-                  onClick={() => {
-                    setAddressInput(item.url);
-                    onNavigate(item.url, item.title);
-                    if (hasElectronWebview && !readerMode) {
-                      safeWebviewLoadUrl(item.url);
-                    }
-                  }}
-                  style={{ maxWidth: 165 }}
-                >
-                  <Text size="xs" truncate>
-                    {item.title || item.url}
-                  </Text>
-                </Button>
-              ))}
+          {/* Optional Find-in-Page Bar */}
+          {findOpen && hasElectronWebview && !readerMode && (
+            <Group gap={6} mt={6} wrap="nowrap">
+              <TextInput
+                ref={findInputRef}
+                size="xs"
+                radius="md"
+                style={{ flex: 1 }}
+                placeholder="Find on page..."
+                value={findQuery}
+                onChange={(e) => {
+                  const val = e.currentTarget.value;
+                  setFindQuery(val);
+                  const entry = getActiveWebviewEntry();
+                  if (entry?.ready && entry.wv?.findInPage) {
+                    if (val.trim()) entry.wv.findInPage(val.trim());
+                    else entry.wv.stopFindInPage?.("clearSelection");
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    runFindInPage(e.shiftKey ? "prev" : "next");
+                  } else if (e.key === "Escape") {
+                    closeFindBar();
+                  }
+                }}
+              />
+              <ActionIcon size="sm" variant="default" onClick={() => runFindInPage("prev")} aria-label="Previous match">
+                <IconChevronUp size={13} />
+              </ActionIcon>
+              <ActionIcon size="sm" variant="default" onClick={() => runFindInPage("next")} aria-label="Next match">
+                <IconChevronDown size={13} />
+              </ActionIcon>
+              <ActionIcon size="sm" variant="subtle" onClick={closeFindBar} aria-label="Close find bar">
+                <IconX size={13} />
+              </ActionIcon>
             </Group>
           )}
         </Box>
 
-        {/* Browser Viewport */}
+        {/* Human-in-the-Loop Interaction / Sign-In Notice Banner */}
+        {interactionNotice && (
+          <Group
+            justify="space-between"
+            align="center"
+            px="sm"
+            py={7}
+            gap="xs"
+            style={{
+              flexShrink: 0,
+              background: isDark ? "rgba(245, 158, 11, 0.14)" : "rgba(245, 158, 11, 0.1)",
+              borderBottom: "1px solid rgba(245, 158, 11, 0.3)",
+            }}
+          >
+            <Group gap={6} wrap="nowrap" style={{ flex: 1, minWidth: 0 }}>
+              <IconAlertCircle size={14} style={{ flexShrink: 0, color: "#d97706" }} />
+              <Text size="xs" lh={1.35}>
+                {interactionNotice}
+              </Text>
+            </Group>
+            <Group gap={4} wrap="nowrap">
+              <Button
+                size="compact-xs"
+                radius="xl"
+                variant="default"
+                leftSection={<IconCamera size={11} />}
+                onClick={handleCaptureScreenshot}
+              >
+                Snap
+              </Button>
+              <ActionIcon
+                size="xs"
+                variant="subtle"
+                color="gray"
+                onClick={() => setInteractionNotice(null)}
+                aria-label="Dismiss notice"
+              >
+                <IconX size={12} />
+              </ActionIcon>
+            </Group>
+          </Group>
+        )}
+
+        {/* 3. Multi-Tab Browser Viewport */}
         <Box
           style={{
             flex: "1 1 0%",
@@ -994,153 +1764,238 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             flexDirection: "column",
             background: isDark ? "#0d0d10" : "#ffffff",
             boxShadow: state.aiActive
-              ? "inset 0 0 0 2px rgba(139, 92, 246, 0.72)"
+              ? "inset 0 0 0 2px rgba(139, 92, 246, 0.62)"
               : undefined,
             transition: "box-shadow 0.25s ease",
           }}
         >
-          {/* Live Stream Viewport when WeDoc Deep Research (browser-use) is actively driving headless Chromium */}
-          {state.aiActive && state.liveFrame ? (
+          {/* Persistent Live Chromium <webview> per open tab — hidden when inactive or when showing live frame */}
+          {liveWebviewTabs.map((tab) => (
+            <TabWebviewPane
+              key={tab.id}
+              tab={tab}
+              isActive={!showingLiveFrame && tab.id === activeTab?.id}
+              isDark={isDark}
+              zoomFactor={zoomFactor}
+              showElementTags={showElementTags}
+              aiActive={state.aiActive}
+              onRegisterWebview={handleRegisterWebview}
+              onTabUpdate={updateTabById}
+              onUrlChangedByWebview={handleUrlChangedByWebview}
+              onSwitchToReader={(url) => {
+                setReaderMode(true);
+                loadInReader(url, tab.id);
+              }}
+            />
+          ))}
+
+          {/* A. Live Stream Viewport while browser-use deep research is driving Chromium */}
+          {showingLiveFrame && (
             <Box
               style={{
                 flex: "1 1 0%",
                 minHeight: 0,
                 display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-                background: isDark ? "#08080a" : "#f4f4f6",
-                overflow: "hidden",
-                padding: 8,
-              }}
-            >
-              <img
-                src={state.liveFrame}
-                alt={state.title || "WeDoc Deep Research live browser view"}
-                style={{
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "contain",
-                  borderRadius: 12,
-                  boxShadow: "0 12px 32px rgba(0, 0, 0, 0.25)",
-                }}
-              />
-            </Box>
-          ) : !state.url || state.url === "about:blank" ? (
-            /* Live AI Activity Stage (replaces static Wikipedia page until a real URL is visited!) */
-            <div
-              className="wedoc-glass-scroll"
-              style={{
-                padding: 20,
-                display: "flex",
                 flexDirection: "column",
-                alignItems: "center",
-                justifyContent: (state.activityLog?.length || 0) > 0 ? "flex-start" : "center",
-                gap: 14,
+                background: isDark ? "#08080a" : "#f4f4f6",
               }}
             >
-              <Box
-                className="wedoc-glass-card"
-                p="md"
-                style={{ width: "100%", maxWidth: 420, textAlign: "center" }}
+              <Group
+                justify="space-between"
+                align="center"
+                px="sm"
+                py={6}
+                gap="xs"
+                style={{
+                  flexShrink: 0,
+                  background: isDark ? "rgba(139,92,246,0.14)" : "rgba(139,92,246,0.08)",
+                  borderBottom: "1px solid rgba(139,92,246,0.22)",
+                }}
               >
-                <Group justify="center" mb="xs">
-                  <NeuralThinkingVisualizer
-                    active={state.aiActive}
-                    variant="thinking"
-                    dark={isDark}
-                    width={140}
-                    height={52}
-                  />
-                </Group>
-                <Text size="sm" fw={700}>
-                  {state.aiActive
-                    ? state.aiActivityLabel || "WeDoc AI Agent Working..."
-                    : "WeDoc Live Research Stage"}
+                <Text size="xs" fw={600} truncate style={{ flex: 1 }}>
+                  Live Research Stream: {state.title || state.url || "Browsing..."}
                 </Text>
-                <Text size="xs" c="dimmed" mt={4} lh={1.5}>
-                  {state.aiActive
-                    ? "Live browser frames, visited sources, and extracted visuals will appear right here as the agent browses."
-                    : "Ask WeDoc AI to research any topic, take web screenshots, or type any URL above to browse directly."}
-                </Text>
-              </Box>
-
-              {state.activityLog && state.activityLog.length > 0 && (
-                <Stack gap={6} style={{ width: "100%", maxWidth: 420 }}>
-                  <Text size="xs" fw={700} tt="uppercase" c="dimmed">
-                    Live Agent Activity
-                  </Text>
-                  {state.activityLog.slice(-10).map((entry, idx) => (
-                    <Box key={idx} className="wedoc-action-pill">
-                      <Text size="xs" lh={1.45} style={{ wordBreak: "break-word" }}>
-                        {entry}
-                      </Text>
-                    </Box>
-                  ))}
-                </Stack>
-              )}
-            </div>
-          ) : showingWebview ? (
-            <Box style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>
-              {webviewError && (
-                <Group
-                  justify="space-between"
-                  align="center"
-                  px="sm"
-                  py={6}
-                  gap="xs"
-                  style={{
-                    flexShrink: 0,
-                    background: isDark ? "rgba(239,68,68,0.16)" : "rgba(239,68,68,0.08)",
-                    borderBottom: "1px solid rgba(239,68,68,0.28)",
-                  }}
-                >
-                  <Text size="xs" c="red" style={{ flex: 1 }}>
-                    {webviewError}
-                  </Text>
-                  <Group gap={4} wrap="nowrap">
+                <Group gap={4} wrap="nowrap">
+                  {state.url && /^https?:\/\//i.test(state.url) && (
                     <Button
                       size="compact-xs"
                       radius="xl"
                       variant="default"
                       onClick={() => {
-                        setWebviewError(null);
-                        if (state.url) safeWebviewLoadUrl(state.url);
+                        onStopAi?.();
+                        openUrlInTab(state.url, state.title, true);
                       }}
                     >
-                      Retry
+                      Open in New Tab
                     </Button>
-                    <Button
-                      size="compact-xs"
-                      radius="xl"
-                      variant="filled"
-                      onClick={() => {
-                        setWebviewError(null);
-                        setReaderMode(true);
-                        if (state.url) loadInReader(state.url);
-                      }}
-                    >
-                      Reader Mode
-                    </Button>
-                  </Group>
+                  )}
+                  <Button
+                    size="compact-xs"
+                    radius="xl"
+                    variant="filled"
+                    leftSection={<IconCamera size={11} />}
+                    loading={capturingShot}
+                    onClick={handleCaptureScreenshot}
+                  >
+                    Capture
+                  </Button>
                 </Group>
-              )}
-              {React.createElement("webview", {
-                ref: webviewRef,
-                src: webviewInitialUrlRef.current || state.url,
-                partition: "persist:wedoc-browser",
-                allowpopups: "true",
-                style: {
-                  width: "100%",
-                  height: "100%",
+              </Group>
+              <Box
+                style={{
                   flex: "1 1 0%",
-                  border: "none",
-                  background: "#ffffff",
-                },
-              })}
+                  minHeight: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "center",
+                  overflow: "hidden",
+                  padding: 8,
+                }}
+              >
+                <img
+                  src={state.liveFrame || ""}
+                  alt={state.title || "WeDoc Deep Research live browser view"}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "contain",
+                    borderRadius: 10,
+                    boxShadow: "0 12px 32px rgba(0, 0, 0, 0.22)",
+                  }}
+                />
+              </Box>
             </Box>
-          ) : (
-            <div className="wedoc-glass-scroll" style={{ padding: 14 }}>
-              {loading && (
+          )}
+
+          {/* B. Clean Normal Browser New Tab / Start Page */}
+          {!showingLiveFrame && !hasActiveUrl && (
+            <div
+              className="wedoc-glass-scroll"
+              style={{
+                padding: "28px 20px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: 18,
+              }}
+            >
+              <Stack gap={6} align="center" style={{ width: "100%", maxWidth: 440, textAlign: "center" }}>
+                <Group gap={8} justify="center">
+                  <IconGlobe size={22} />
+                  <Text size="lg" fw={700}>
+                    WeDoc Browser
+                  </Text>
+                </Group>
+                <Text size="xs" c="dimmed" lh={1.5}>
+                  Open multiple tabs for different topics alongside your notes and AI chat. Search below, take live screenshots, or save any page to WeDoc.
+                </Text>
+
+                <form onSubmit={handleHomeSearch} style={{ width: "100%", marginTop: 8 }}>
+                  <TextInput
+                    size="sm"
+                    radius="xl"
+                    leftSection={<IconSearch size={14} />}
+                    placeholder="Search any topic or type a website URL..."
+                    value={homeSearchInput}
+                    onChange={(e) => setHomeSearchInput(e.currentTarget.value)}
+                  />
+                </form>
+              </Stack>
+
+              {/* Quick Bookmarks Grid */}
+              <Box style={{ width: "100%", maxWidth: 460 }}>
+                <Text size="xs" fw={700} tt="uppercase" c="dimmed" mb={8}>
+                  Quick Links
+                </Text>
+                <Box
+                  style={{
+                    display: "grid",
+                    gridTemplateColumns: "repeat(auto-fill, minmax(132px, 1fr))",
+                    gap: 8,
+                  }}
+                >
+                  {QUICK_BOOKMARKS.map((bm) => (
+                    <Box
+                      key={bm.url}
+                      className="wedoc-glass-card"
+                      p="xs"
+                      style={{ cursor: "pointer" }}
+                      onClick={() => openUrlInTab(bm.url, bm.label, false)}
+                    >
+                      <Text size="xs" fw={700} truncate>
+                        {bm.label}
+                      </Text>
+                      <Text size="xs" c="dimmed" truncate style={{ fontSize: 11 }}>
+                        {bm.desc}
+                      </Text>
+                    </Box>
+                  ))}
+                </Box>
+              </Box>
+
+              {/* Recently Visited Trail */}
+              {Array.isArray(state.visited) && state.visited.length > 0 && (
+                <Box style={{ width: "100%", maxWidth: 460 }}>
+                  <Text size="xs" fw={700} tt="uppercase" c="dimmed" mb={8}>
+                    Recent Sites
+                  </Text>
+                  <Group gap={6} wrap="wrap">
+                    {state.visited.slice(-8).map((item, idx) => (
+                      <Button
+                        key={item?.url || idx}
+                        size="compact-xs"
+                        radius="xl"
+                        variant="default"
+                        leftSection={<IconGlobe size={11} />}
+                        onClick={() => openUrlInTab(item.url, item.title, false)}
+                        style={{ maxWidth: 210 }}
+                      >
+                        <Text size="xs" truncate>
+                          {item.title || getDomainLabel(item.url)}
+                        </Text>
+                      </Button>
+                    ))}
+                  </Group>
+                </Box>
+              )}
+
+              {/* Live AI Research Activity Feed */}
+              {(state.aiActive || (state.activityLog && state.activityLog.length > 0)) && (
+                <Box style={{ width: "100%", maxWidth: 460 }}>
+                  <Group justify="space-between" align="center" mb={6}>
+                    <Group gap={6}>
+                      <NeuralThinkingVisualizer
+                        active={state.aiActive}
+                        variant="badge"
+                        dark={isDark}
+                        width={22}
+                        height={15}
+                      />
+                      <Text size="xs" fw={700} tt="uppercase" c="dimmed">
+                        {state.aiActive
+                          ? state.aiActivityLabel || "AI Agent Activity"
+                          : "Recent AI Research Activity"}
+                      </Text>
+                    </Group>
+                  </Group>
+                  <Stack gap={5}>
+                    {(state.activityLog || []).slice(-8).map((entry, idx) => (
+                      <Box key={idx} className="wedoc-action-pill">
+                        <Text size="xs" lh={1.4} style={{ wordBreak: "break-word" }}>
+                          {entry}
+                        </Text>
+                      </Box>
+                    ))}
+                  </Stack>
+                </Box>
+              )}
+            </div>
+          )}
+
+          {/* C. Reader / Non-Electron Web Fallback Mode */}
+          {!showingLiveFrame && hasActiveUrl && (!hasElectronWebview || readerMode) && (
+            <div className="wedoc-glass-scroll" style={{ padding: 16 }}>
+              {readerLoading && (
                 <Group gap="xs" py="md" justify="center">
                   <NeuralThinkingVisualizer
                     active={true}
@@ -1150,12 +2005,12 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                     height={36}
                   />
                   <Text size="xs" c="dimmed">
-                    Fetching live page...
+                    Loading page...
                   </Text>
                 </Group>
               )}
 
-              {!loading && searchResults.length > 0 && (
+              {!readerLoading && searchResults.length > 0 && (
                 <Stack gap="xs">
                   <Text size="xs" fw={700} tt="uppercase" c="dimmed">
                     Search Results
@@ -1166,11 +2021,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                       className="wedoc-glass-card"
                       p="sm"
                       style={{ cursor: "pointer" }}
-                      onClick={() => {
-                        setAddressInput(r.url);
-                        onNavigate(r.url, r.title);
-                        loadInReader(r.url);
-                      }}
+                      onClick={() => openUrlInTab(r.url, r.title, false)}
                     >
                       <Text size="sm" fw={600}>
                         {r.title}
@@ -1188,7 +2039,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 </Stack>
               )}
 
-              {!loading && readerData && (
+              {!readerLoading && readerData && (
                 <Stack gap="xs">
                   {!readerData.ok ? (
                     <Box className="wedoc-glass-card" p="sm">
@@ -1224,8 +2075,8 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
             </div>
           )}
 
-          {/* Floating Benji Live AI Action Status Pill at bottom of Browser */}
-          {(state.aiActive || lastAiAction) && (
+          {/* Subtle Floating AI Action Pill only while AI is actively controlling */}
+          {state.aiActive && (
             <Box
               style={{
                 position: "absolute",
@@ -1251,21 +2102,19 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                   border: isDark
                     ? "1px solid rgba(167, 139, 250, 0.35)"
                     : "1px solid rgba(124, 58, 237, 0.25)",
-                  boxShadow: "0 10px 28px rgba(0, 0, 0, 0.25)",
+                  boxShadow: "0 10px 28px rgba(0, 0, 0, 0.22)",
                   backdropFilter: "blur(16px)",
                 }}
               >
                 <NeuralThinkingVisualizer
-                  active={state.aiActive}
+                  active={true}
                   variant="badge"
                   dark={isDark}
-                  width={22}
-                  height={16}
+                  width={20}
+                  height={14}
                 />
                 <Text size="xs" fw={600} truncate>
-                  {state.aiActive
-                    ? lastAiAction || state.aiActivityLabel || "WeDoc AI is interacting with this page..."
-                    : lastAiAction}
+                  {lastAiAction || state.aiActivityLabel || "WeDoc AI is interacting with this page..."}
                 </Text>
               </Group>
             </Box>

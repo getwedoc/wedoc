@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { execFileSync } from 'child_process';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -40,10 +41,20 @@ export interface SavedWorkspaceMediaResult {
   viewUrl?: string;
   sourceUrl?: string;
   sizeBytes?: number;
+  width?: number;
+  height?: number;
   contentType?: string;
   isImage?: boolean;
   isPdf?: boolean;
+  modelSupportsImageGeneration?: boolean;
   error?: string;
+}
+
+export interface CropRegionPct {
+  xPct?: number;
+  yPct?: number;
+  widthPct?: number;
+  heightPct?: number;
 }
 
 const BROWSER_UA =
@@ -275,10 +286,17 @@ export class WedocWebResearchService {
    * Resolve a safe file path inside the workspace Downloads directory for /api/wedoc/media/:filename
    */
   resolveMediaFilePath(fileName: string): string | null {
-    const safe = path.basename(String(fileName || ''));
+    let decoded = String(fileName || '');
+    try {
+      decoded = decodeURIComponent(decoded);
+    } catch {}
+    const safe = path.basename(decoded);
     if (!safe || safe.includes('..')) return null;
     const roots = [
       this.resolveWorkspaceDownloadsDir('Screenshots'),
+      this.resolveWorkspaceDownloadsDir('Generated'),
+      this.resolveWorkspaceDownloadsDir('Cropped'),
+      this.resolveWorkspaceDownloadsDir('Uploads'),
       this.resolveWorkspaceDownloadsDir(''),
     ];
     for (const dir of roots) {
@@ -290,30 +308,55 @@ export class WedocWebResearchService {
     return null;
   }
 
-  saveScreenshotDataUrl(
-    dataUrlOrBase64: string,
-    caption = 'web-screenshot',
+  getImageDimensions(filePath: string): { width: number; height: number } | null {
+    try {
+      if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
+        const out = execFileSync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', filePath], {
+          encoding: 'utf8',
+          timeout: 6000,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const w = Number(out.match(/pixelWidth:\s*(\d+)/i)?.[1] || 0);
+        const h = Number(out.match(/pixelHeight:\s*(\d+)/i)?.[1] || 0);
+        if (w > 0 && h > 0) return { width: w, height: h };
+      }
+    } catch {}
+    return null;
+  }
+
+  saveBufferAsMedia(
+    buf: Buffer,
+    contentType: string,
+    label = 'image',
+    subfolder = '',
     sourceUrl = '',
   ): SavedWorkspaceMediaResult {
     try {
-      const raw = String(dataUrlOrBase64 || '').trim();
-      const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
-      const mime = match ? match[1] : 'image/jpeg';
-      const b64 = match ? match[2] : raw;
-      const buf = Buffer.from(b64, 'base64');
-      if (buf.length < 100) {
-        return { ok: false, error: 'Screenshot image data was empty.' };
+      if (!buf || buf.length < 40) {
+        return { ok: false, error: 'Image data was empty.' };
       }
-      const ext = mime.includes('png') ? 'png' : 'jpg';
-      const slug = String(caption || 'screenshot')
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, '-')
-        .replace(/^-+|-+$/g, '')
-        .slice(0, 40) || 'screenshot';
+      const extMap: Record<string, string> = {
+        'image/png': 'png',
+        'image/jpeg': 'jpg',
+        'image/jpg': 'jpg',
+        'image/webp': 'webp',
+        'image/gif': 'gif',
+        'image/svg+xml': 'svg',
+        'image/avif': 'avif',
+      };
+      const cleanCt = String(contentType || 'image/png').split(';')[0].trim().toLowerCase();
+      const ext = extMap[cleanCt] || 'png';
+      const slug =
+        String(label || 'image')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 42) || 'image';
       const fileName = `${slug}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${ext}`;
-      const dir = this.resolveWorkspaceDownloadsDir('Screenshots');
+      const dir = this.resolveWorkspaceDownloadsDir(subfolder);
       const localPath = path.join(dir, fileName);
       fs.writeFileSync(localPath, buf);
+      const dims = ext !== 'svg' ? this.getImageDimensions(localPath) : null;
       return {
         ok: true,
         fileName,
@@ -321,12 +364,537 @@ export class WedocWebResearchService {
         viewUrl: `/api/wedoc/media/${encodeURIComponent(fileName)}`,
         sourceUrl,
         sizeBytes: buf.length,
-        contentType: mime,
+        width: dims?.width,
+        height: dims?.height,
+        contentType: cleanCt,
         isImage: true,
       };
     } catch (err: any) {
-      return { ok: false, error: err?.message || 'Failed to save screenshot.' };
+      return { ok: false, error: err?.message || 'Failed to save media.' };
     }
+  }
+
+  saveScreenshotDataUrl(
+    dataUrlOrBase64: string,
+    caption = 'web-screenshot',
+    sourceUrl = '',
+    subfolder = 'Screenshots',
+  ): SavedWorkspaceMediaResult {
+    try {
+      const raw = String(dataUrlOrBase64 || '').trim();
+      const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+      const mime = match ? match[1] : 'image/png';
+      const b64 = (match ? match[2] : raw).replace(/\s+/g, '');
+      const buf = Buffer.from(b64, 'base64');
+      if (buf.length < 80) {
+        return { ok: false, error: 'Image data was empty.' };
+      }
+      return this.saveBufferAsMedia(buf, mime, caption, subfolder, sourceUrl);
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to save image.' };
+    }
+  }
+
+  /**
+   * Crop and resize any local (/api/wedoc/media/...) or remote (https://...) image
+   * to fit a WeDoc page cleanly using native macOS sips (zero external dependencies).
+   */
+  async cropAndFitImage(params: {
+    src: string;
+    aspectRatio?: string;
+    crop?: CropRegionPct;
+    fitWidth?: number | 'full' | 'medium' | 'compact';
+    caption?: string;
+  }): Promise<SavedWorkspaceMediaResult> {
+    const rawSrc = String(params.src || '').trim();
+    if (!rawSrc) return { ok: false, error: 'Image URL is required.' };
+
+    let inputPath: string | null = null;
+    let tempDownloadPath: string | null = null;
+    let sourceUrl = rawSrc;
+
+    try {
+      if (rawSrc.startsWith('/api/wedoc/media/')) {
+        const fname = rawSrc.replace(/^\/api\/wedoc\/media\//, '').split('?')[0];
+        inputPath = this.resolveMediaFilePath(fname);
+      } else if (rawSrc.startsWith('/api/wedoc/image-proxy?')) {
+        const u = new URL(rawSrc, 'http://localhost');
+        const inner = u.searchParams.get('url') || '';
+        if (inner) {
+          sourceUrl = inner;
+          const fetched = await this.fetchProxiedImage(inner);
+          if (fetched.ok && fetched.buffer && fetched.contentType) {
+            const saved = this.saveBufferAsMedia(fetched.buffer, fetched.contentType, params.caption || 'src', 'Cropped', inner);
+            inputPath = saved.localPath || null;
+            tempDownloadPath = inputPath;
+          }
+        }
+      } else if (/^https?:\/\//i.test(rawSrc)) {
+        const fetched = await this.fetchProxiedImage(rawSrc);
+        if (!fetched.ok || !fetched.buffer || !fetched.contentType) {
+          return { ok: false, error: fetched.error || 'Could not download source image to crop.' };
+        }
+        const saved = this.saveBufferAsMedia(fetched.buffer, fetched.contentType, params.caption || 'src', 'Cropped', rawSrc);
+        inputPath = saved.localPath || null;
+        tempDownloadPath = inputPath;
+      }
+
+      if (!inputPath || !fs.existsSync(inputPath)) {
+        return { ok: false, error: 'Source image file could not be found.' };
+      }
+
+      // SVGs are resolution-independent vectors — return cleanly without raster sips crop
+      if (inputPath.toLowerCase().endsWith('.svg')) {
+        const fname = path.basename(inputPath);
+        return {
+          ok: true,
+          fileName: fname,
+          localPath: inputPath,
+          viewUrl: `/api/wedoc/media/${encodeURIComponent(fname)}`,
+          sourceUrl,
+          contentType: 'image/svg+xml',
+          isImage: true,
+        };
+      }
+
+      const slug =
+        String(params.caption || 'cropped-image')
+          .toLowerCase()
+          .replace(/[^a-z0-9]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 40) || 'cropped-image';
+      const outDir = this.resolveWorkspaceDownloadsDir('Cropped');
+      const outFileName = `${slug}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.png`;
+      const outPath = path.join(outDir, outFileName);
+
+      if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
+        // Convert to working PNG first so webp/jpeg/etc. crop cleanly with zero artifacts
+        execFileSync('/usr/bin/sips', ['-s', 'format', 'png', inputPath, '--out', outPath], {
+          timeout: 12000,
+          stdio: 'ignore',
+        });
+
+        const dims = this.getImageDimensions(outPath);
+        if (dims && dims.width > 0 && dims.height > 0) {
+          let curW = dims.width;
+          let curH = dims.height;
+
+          // 1. Optional custom percentage crop box
+          const c = params.crop;
+          if (
+            c &&
+            (c.xPct !== undefined ||
+              c.yPct !== undefined ||
+              c.widthPct !== undefined ||
+              c.heightPct !== undefined)
+          ) {
+            const xPct = Math.max(0, Math.min(95, Number(c.xPct ?? 0)));
+            const yPct = Math.max(0, Math.min(95, Number(c.yPct ?? 0)));
+            const wPct = Math.max(5, Math.min(100 - xPct, Number(c.widthPct ?? 100 - xPct)));
+            const hPct = Math.max(5, Math.min(100 - yPct, Number(c.heightPct ?? 100 - yPct)));
+            const offsetX = Math.round((xPct / 100) * curW);
+            const offsetY = Math.round((yPct / 100) * curH);
+            const cropW = Math.max(16, Math.round((wPct / 100) * curW));
+            const cropH = Math.max(16, Math.round((hPct / 100) * curH));
+            execFileSync(
+              '/usr/bin/sips',
+              ['--cropOffset', String(offsetY), String(offsetX), '--cropToHeightWidth', String(cropH), String(cropW), outPath],
+              { timeout: 10000, stdio: 'ignore' },
+            );
+            curW = cropW;
+            curH = cropH;
+          }
+
+          // 2. Optional centered aspect-ratio crop (e.g. "16:9", "4:3", "3:2", "1:1", "2:1", "9:16")
+          const ratioMap: Record<string, number> = {
+            '16:9': 16 / 9,
+            '4:3': 4 / 3,
+            '3:2': 3 / 2,
+            '1:1': 1,
+            '2:1': 2,
+            '9:16': 9 / 16,
+            '3:4': 3 / 4,
+          };
+          const targetRatio = params.aspectRatio ? ratioMap[String(params.aspectRatio).trim()] : undefined;
+          if (targetRatio && curW > 0 && curH > 0) {
+            const curRatio = curW / curH;
+            let nextW = curW;
+            let nextH = curH;
+            if (curRatio > targetRatio * 1.01) {
+              nextW = Math.max(16, Math.round(curH * targetRatio));
+            } else if (curRatio < targetRatio * 0.99) {
+              nextH = Math.max(16, Math.round(curW / targetRatio));
+            }
+            if (nextW !== curW || nextH !== curH) {
+              const offX = Math.max(0, Math.floor((curW - nextW) / 2));
+              const offY = Math.max(0, Math.floor((curH - nextH) / 2));
+              execFileSync(
+                '/usr/bin/sips',
+                ['--cropOffset', String(offY), String(offX), '--cropToHeightWidth', String(nextH), String(nextW), outPath],
+                { timeout: 10000, stdio: 'ignore' },
+              );
+              curW = nextW;
+              curH = nextH;
+            }
+          }
+
+          // 3. Optional page-fit width resize (downscale cleanly, never distort)
+          let maxW = 0;
+          if (params.fitWidth === 'full') maxW = 1200;
+          else if (params.fitWidth === 'medium') maxW = 760;
+          else if (params.fitWidth === 'compact') maxW = 480;
+          else if (typeof params.fitWidth === 'number' && params.fitWidth >= 200) {
+            maxW = Math.min(1800, Math.round(params.fitWidth));
+          }
+          if (maxW > 0 && curW > maxW) {
+            execFileSync('/usr/bin/sips', ['--resampleWidth', String(maxW), outPath], {
+              timeout: 10000,
+              stdio: 'ignore',
+            });
+          }
+        }
+
+        const finalDims = this.getImageDimensions(outPath);
+        const stat = fs.statSync(outPath);
+        return {
+          ok: true,
+          fileName: outFileName,
+          localPath: outPath,
+          viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+          sourceUrl,
+          sizeBytes: stat.size,
+          width: finalDims?.width,
+          height: finalDims?.height,
+          contentType: 'image/png',
+          isImage: true,
+        };
+      }
+
+      // Non-macOS fallback: copy verified image locally so it always renders
+      fs.copyFileSync(inputPath, outPath);
+      const stat = fs.statSync(outPath);
+      return {
+        ok: true,
+        fileName: outFileName,
+        localPath: outPath,
+        viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+        sourceUrl,
+        sizeBytes: stat.size,
+        contentType: 'image/png',
+        isImage: true,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to crop and fit image.' };
+    } finally {
+      if (tempDownloadPath && tempDownloadPath !== inputPath) {
+        try {
+          fs.unlinkSync(tempDownloadPath);
+        } catch {}
+      }
+    }
+  }
+
+  /**
+   * Save a clean sanitized SVG diagram/chart/visual locally so ANY AI model (even Ollama/Claude)
+   * can generate crisp vector visuals that display in Chat and on WeDoc pages.
+   */
+  saveSvgVisual(params: {
+    title: string;
+    svgCode: string;
+  }): SavedWorkspaceMediaResult {
+    const raw = String(params.svgCode || '').trim();
+    if (!raw.includes('<svg')) {
+      return { ok: false, error: 'Valid <svg> markup is required.' };
+    }
+    const match = raw.match(/<svg[\s\S]*<\/svg>/i);
+    if (!match) {
+      return { ok: false, error: 'Could not extract complete <svg>...</svg> block.' };
+    }
+    // Strip any script tags, foreignObject, or inline event handlers for strict safety
+    let safeSvg = match[0]
+      .replace(/<script[\s\S]*?<\/script>/gi, '')
+      .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+      .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+      .replace(/javascript:/gi, '');
+    if (!/xmlns=/i.test(safeSvg)) {
+      safeSvg = safeSvg.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+    const buf = Buffer.from(safeSvg, 'utf8');
+    return this.saveBufferAsMedia(buf, 'image/svg+xml', params.title || 'diagram', 'Generated');
+  }
+
+  /**
+   * Generate an AI image using whichever image-capable provider the user has configured
+   * (Google Gemini / Imagen or OpenAI / OpenAI-compatible / OpenRouter).
+   * Automatically crops & fits the generated image to the requested WeDoc page dimensions.
+   */
+  async generateAiImage(params: {
+    prompt: string;
+    config?: {
+      provider?: string;
+      geminiApiKey?: string;
+      geminiModel?: string;
+      openaiBaseUrl?: string;
+      openaiApiKey?: string;
+      openaiModel?: string;
+    };
+    aspectRatio?: string;
+    fitWidth?: number | 'full' | 'medium' | 'compact';
+    caption?: string;
+  }): Promise<SavedWorkspaceMediaResult> {
+    const promptText = String(params.prompt || '').trim();
+    if (!promptText) {
+      return { ok: false, error: 'Image prompt is required.' };
+    }
+
+    const cfg = params.config || {};
+    const provider = String(cfg.provider || 'ollama').toLowerCase();
+    const geminiKey = String(cfg.geminiApiKey || process.env.GEMINI_API_KEY || '').trim();
+    const openaiKey = String(cfg.openaiApiKey || process.env.OPENAI_API_KEY || '').trim();
+    const openaiBase = String(cfg.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+
+    const applyPostFit = async (saved: SavedWorkspaceMediaResult): Promise<SavedWorkspaceMediaResult> => {
+      if (!saved.ok || !saved.viewUrl) return saved;
+      if (params.aspectRatio || params.fitWidth) {
+        const fitted = await this.cropAndFitImage({
+          src: saved.viewUrl,
+          aspectRatio: params.aspectRatio,
+          fitWidth: params.fitWidth || 'medium',
+          caption: params.caption || promptText.slice(0, 40),
+        });
+        if (fitted.ok) return fitted;
+      }
+      return saved;
+    };
+
+    // Determine provider order: prefer active provider if capable, otherwise fallback to any configured image-capable key
+    const tryOrder: Array<'gemini' | 'openai'> = [];
+    if (provider === 'gemini' && geminiKey) tryOrder.push('gemini');
+    if (provider === 'openai' && (openaiKey || /localhost|127\.0\.0\.1/i.test(openaiBase))) tryOrder.push('openai');
+    if (geminiKey && !tryOrder.includes('gemini')) tryOrder.push('gemini');
+    if (openaiKey && !tryOrder.includes('openai')) tryOrder.push('openai');
+
+    if (tryOrder.length === 0) {
+      return {
+        ok: false,
+        modelSupportsImageGeneration: false,
+        error: `Current provider "${provider}" does not support native raster image generation. Add a Google Gemini or OpenAI API key in Providers to generate AI photos/artwork, or use create_svg_visual for diagrams and find_web_images for real photographs.`,
+      };
+    }
+
+    const errors: string[] = [];
+
+    for (const target of tryOrder) {
+      if (target === 'gemini') {
+        // 1a. Try Gemini native image generation models (generateContent with responseModalities: IMAGE)
+        const geminiModels = [
+          cfg.geminiModel && /image/i.test(cfg.geminiModel) ? cfg.geminiModel : '',
+          'gemini-2.5-flash-image',
+          'gemini-2.0-flash-exp-image-generation',
+        ].filter(Boolean);
+
+        for (const mName of geminiModels) {
+          try {
+            const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(mName)}:generateContent?key=${encodeURIComponent(geminiKey)}`;
+            const res = await fetch(url, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                contents: [{ parts: [{ text: promptText }] }],
+                generationConfig: { responseModalities: ['IMAGE', 'TEXT'] },
+              }),
+            });
+            if (!res.ok) {
+              const txt = await res.text().catch(() => '');
+              errors.push(`Gemini ${mName} (${res.status}): ${txt.slice(0, 140)}`);
+              continue;
+            }
+            const data = (await res.json()) as any;
+            const parts = data?.candidates?.[0]?.content?.parts || [];
+            const imgPart = parts.find((p: any) => p?.inlineData?.data);
+            if (imgPart?.inlineData?.data) {
+              const mime = imgPart.inlineData.mimeType || 'image/png';
+              const buf = Buffer.from(imgPart.inlineData.data, 'base64');
+              const saved = this.saveBufferAsMedia(
+                buf,
+                mime,
+                params.caption || promptText.slice(0, 42),
+                'Generated',
+              );
+              if (saved.ok) return applyPostFit(saved);
+            }
+          } catch (err: any) {
+            errors.push(`Gemini ${mName}: ${err?.message || 'failed'}`);
+          }
+        }
+
+        // 1b. Try Imagen 3 predict endpoint on Gemini API
+        try {
+          const imagenUrl = `https://generativelanguage.googleapis.com/v1beta/models/imagen-3.0-generate-002:predict?key=${encodeURIComponent(geminiKey)}`;
+          const validImagenRatios = new Set(['1:1', '3:4', '4:3', '9:16', '16:9']);
+          const ratio = params.aspectRatio && validImagenRatios.has(params.aspectRatio) ? params.aspectRatio : '16:9';
+          const res = await fetch(imagenUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              instances: [{ prompt: promptText }],
+              parameters: { sampleCount: 1, aspectRatio: ratio },
+            }),
+          });
+          if (res.ok) {
+            const data = (await res.json()) as any;
+            const pred = data?.predictions?.[0];
+            if (pred?.bytesBase64Encoded) {
+              const mime = pred.mimeType || 'image/png';
+              const buf = Buffer.from(pred.bytesBase64Encoded, 'base64');
+              const saved = this.saveBufferAsMedia(
+                buf,
+                mime,
+                params.caption || promptText.slice(0, 42),
+                'Generated',
+              );
+              if (saved.ok) return applyPostFit(saved);
+            }
+          } else {
+            const txt = await res.text().catch(() => '');
+            errors.push(`Imagen 3 (${res.status}): ${txt.slice(0, 140)}`);
+          }
+        } catch (err: any) {
+          errors.push(`Imagen 3: ${err?.message || 'failed'}`);
+        }
+      }
+
+      if (target === 'openai') {
+        const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+        if (openaiKey) headers.Authorization = `Bearer ${openaiKey}`;
+        if (openaiBase.includes('openrouter.ai')) {
+          headers['HTTP-Referer'] = 'https://getwedoc.github.io';
+          headers['X-Title'] = 'WeDoc';
+        }
+
+        // 2a. OpenRouter multimodal image generation if on openrouter.ai
+        if (openaiBase.includes('openrouter.ai')) {
+          const orModels = [
+            cfg.openaiModel && /image|flux|gemini-2\.5-flash-image/i.test(cfg.openaiModel)
+              ? cfg.openaiModel
+              : 'google/gemini-2.5-flash-image-preview',
+          ];
+          for (const mName of orModels) {
+            try {
+              const res = await fetch(`${openaiBase}/chat/completions`, {
+                method: 'POST',
+                headers,
+                body: JSON.stringify({
+                  model: mName,
+                  modalities: ['image', 'text'],
+                  messages: [{ role: 'user', content: promptText }],
+                }),
+              });
+              if (res.ok) {
+                const data = (await res.json()) as any;
+                const msg = data?.choices?.[0]?.message;
+                const imgUrl =
+                  msg?.images?.[0]?.image_url?.url ||
+                  msg?.images?.[0]?.url ||
+                  '';
+                if (imgUrl.startsWith('data:image/')) {
+                  const saved = this.saveScreenshotDataUrl(
+                    imgUrl,
+                    params.caption || promptText.slice(0, 42),
+                    '',
+                    'Generated',
+                  );
+                  if (saved.ok) return applyPostFit(saved);
+                } else if (/^https?:\/\//i.test(imgUrl)) {
+                  const fetched = await this.fetchProxiedImage(imgUrl);
+                  if (fetched.ok && fetched.buffer && fetched.contentType) {
+                    const saved = this.saveBufferAsMedia(
+                      fetched.buffer,
+                      fetched.contentType,
+                      params.caption || promptText.slice(0, 42),
+                      'Generated',
+                      imgUrl,
+                    );
+                    if (saved.ok) return applyPostFit(saved);
+                  }
+                }
+              }
+            } catch (err: any) {
+              errors.push(`OpenRouter image: ${err?.message || 'failed'}`);
+            }
+          }
+        }
+
+        // 2b. Standard OpenAI / compatible /images/generations endpoint
+        const sizeForRatio =
+          params.aspectRatio === '16:9' || params.aspectRatio === '3:2' || params.aspectRatio === '2:1'
+            ? '1536x1024'
+            : params.aspectRatio === '9:16' || params.aspectRatio === '3:4'
+              ? '1024x1536'
+              : '1024x1024';
+
+        const imgModels = ['gpt-image-1', 'dall-e-3'];
+        for (const imgModel of imgModels) {
+          try {
+            const payload: any = {
+              model: imgModel,
+              prompt: promptText,
+              n: 1,
+              size: imgModel === 'dall-e-3'
+                ? sizeForRatio === '1536x1024'
+                  ? '1792x1024'
+                  : sizeForRatio === '1024x1536'
+                    ? '1024x1792'
+                    : '1024x1024'
+                : sizeForRatio,
+            };
+            if (imgModel === 'dall-e-3') payload.response_format = 'b64_json';
+            const res = await fetch(`${openaiBase}/images/generations`, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(payload),
+            });
+            if (!res.ok) {
+              const txt = await res.text().catch(() => '');
+              errors.push(`${imgModel} (${res.status}): ${txt.slice(0, 140)}`);
+              continue;
+            }
+            const data = (await res.json()) as any;
+            const item = data?.data?.[0];
+            if (item?.b64_json) {
+              const buf = Buffer.from(item.b64_json, 'base64');
+              const saved = this.saveBufferAsMedia(
+                buf,
+                'image/png',
+                params.caption || promptText.slice(0, 42),
+                'Generated',
+              );
+              if (saved.ok) return applyPostFit(saved);
+            } else if (item?.url) {
+              const fetched = await this.fetchProxiedImage(item.url);
+              if (fetched.ok && fetched.buffer && fetched.contentType) {
+                const saved = this.saveBufferAsMedia(
+                  fetched.buffer,
+                  fetched.contentType,
+                  params.caption || promptText.slice(0, 42),
+                  'Generated',
+                  item.url,
+                );
+                if (saved.ok) return applyPostFit(saved);
+              }
+            }
+          } catch (err: any) {
+            errors.push(`${imgModel}: ${err?.message || 'failed'}`);
+          }
+        }
+      }
+    }
+
+    return {
+      ok: false,
+      modelSupportsImageGeneration: false,
+      error: errors.slice(0, 2).join(' | ') || 'Active model did not return a generated image.',
+    };
   }
 
   async downloadFileToWorkspace(
@@ -468,28 +1036,39 @@ export class WedocWebResearchService {
   }
 
   /**
-   * Search Wikimedia Commons & Openverse for verified, direct, downloadable image URLs
-   * (scientific diagrams, schematics, medical devices, photos) with zero Cloudflare walls.
+   * Search Wikipedia PageImages, Wikimedia Commons, and Openverse for relevant, direct, verified images.
+   * When `localize` is true (default), downloads and verifies images locally into `/api/wedoc/media/...`
+   * so they ALWAYS display reliably in both AI Chat and WeDoc Work Pages (even offline!).
    */
   async findImages(
     query: string,
     limit = 6,
+    localize = true,
   ): Promise<{
     ok: boolean;
     query: string;
-    images: Array<{ url: string; alt: string; sourceUrl: string; source: string }>;
+    images: Array<{
+      url: string;
+      viewUrl: string;
+      alt: string;
+      sourceUrl: string;
+      source: string;
+      width?: number;
+      height?: number;
+    }>;
   }> {
     const cleanQuery = String(query || '').trim();
     if (!cleanQuery) return { ok: false, query: '', images: [] };
-    const cap = Math.max(1, Math.min(10, Number(limit) || 6));
-    const images: Array<{ url: string; alt: string; sourceUrl: string; source: string }> = [];
+    const cap = Math.max(1, Math.min(8, Number(limit) || 5));
+    const candidates: Array<{ url: string; alt: string; sourceUrl: string; source: string }> = [];
     const seen = new Set<string>();
 
-    const pushImg = (url: string, alt: string, sourceUrl: string, source: string) => {
+    const pushCandidate = (url: string, alt: string, sourceUrl: string, source: string) => {
       const u = String(url || '').trim();
       if (!/^https?:\/\//i.test(u) || seen.has(u)) return;
+      if (/favicon|spacer|1x1|logo_wiki|commons-logo/i.test(u)) return;
       seen.add(u);
-      images.push({
+      candidates.push({
         url: u,
         alt: String(alt || cleanQuery).slice(0, 120),
         sourceUrl: sourceUrl || u,
@@ -497,35 +1076,44 @@ export class WedocWebResearchService {
       });
     };
 
-    // 1. Wikimedia Commons ImageInfo API (direct valid high-res scientific diagrams & photos)
+    // 1. Wikipedia Lead PageImage API (highest relevance canonical image for concepts, anatomy, people, devices, places)
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6500);
+      const wpUrl = `https://en.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(cleanQuery)}&gsrlimit=4&prop=pageimages|info&inprop=url&pithumbsize=1200&format=json`;
+      const res = await fetch(wpUrl, {
+        headers: { 'User-Agent': 'WeDoc/2.6 (https://getwedoc.github.io)' },
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (res.ok) {
+        const data = (await res.json()) as any;
+        const pages = Object.values(data?.query?.pages || {}) as Array<any>;
+        pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+        for (const p of pages) {
+          const thumb = p?.thumbnail?.source;
+          if (thumb) {
+            pushCandidate(thumb, p.title || cleanQuery, p.fullurl || thumb, 'wikipedia');
+          }
+        }
+      }
+    } catch {}
+
+    // 2. Wikimedia Commons ImageInfo API (direct high-res PNG/JPEG rasterized thumbs of diagrams & photos)
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 7000);
-      const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(cleanQuery)}&gsrlimit=${cap}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=960&format=json`;
+      const url = `https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch=${encodeURIComponent(cleanQuery)}&gsrlimit=${cap + 3}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=1200&format=json`;
       const res = await fetch(url, {
         headers: { 'User-Agent': 'WeDoc/2.6 (https://getwedoc.github.io)' },
         signal: controller.signal,
       });
       clearTimeout(timer);
       if (res.ok) {
-        const data = (await res.json()) as {
-          query?: {
-            pages?: Record<
-              string,
-              {
-                title?: string;
-                imageinfo?: Array<{
-                  url?: string;
-                  thumburl?: string;
-                  descriptionurl?: string;
-                  mime?: string;
-                }>;
-              }
-            >;
-          };
-        };
-        for (const p of Object.values(data?.query?.pages || {})) {
-          if (images.length >= cap) break;
+        const data = (await res.json()) as any;
+        const pages = Object.values(data?.query?.pages || {}) as Array<any>;
+        pages.sort((a, b) => (a.index ?? 99) - (b.index ?? 99));
+        for (const p of pages) {
           const info = p.imageinfo?.[0];
           const mime = String(info?.mime || '').toLowerCase();
           if (!mime.startsWith('image/') || mime.includes('tiff') || mime.includes('djvu')) continue;
@@ -534,18 +1122,18 @@ export class WedocWebResearchService {
           const cleanTitle = String(p.title || '')
             .replace(/^File:/i, '')
             .replace(/\.[a-z0-9]{2,5}$/i, '');
-          pushImg(imgUrl, cleanTitle, descUrl, 'wikimedia-commons');
+          pushCandidate(imgUrl, cleanTitle, descUrl, 'wikimedia-commons');
         }
       }
     } catch {}
 
-    // 2. Openverse Creative Commons API
-    if (images.length < cap) {
+    // 3. Openverse Creative Commons API
+    if (candidates.length < cap + 2) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
+        const timer = setTimeout(() => controller.abort(), 6500);
         const res = await fetch(
-          `https://api.openverse.org/v1/images/?q=${encodeURIComponent(cleanQuery)}&page_size=${cap}`,
+          `https://api.openverse.org/v1/images/?q=${encodeURIComponent(cleanQuery)}&page_size=${cap + 2}`,
           {
             headers: { 'User-Agent': 'WeDoc/2.6 (https://getwedoc.github.io)' },
             signal: controller.signal,
@@ -554,15 +1142,15 @@ export class WedocWebResearchService {
         clearTimeout(timer);
         if (res.ok) {
           const data = (await res.json()) as {
-            results?: Array<{ url?: string; title?: string; foreign_landing_url?: string }>;
+            results?: Array<{ url?: string; thumbnail?: string; title?: string; foreign_landing_url?: string }>;
           };
           for (const item of data?.results || []) {
-            if (images.length >= cap) break;
-            if (item.url) {
-              pushImg(
-                item.url,
+            const bestUrl = item.thumbnail || item.url;
+            if (bestUrl) {
+              pushCandidate(
+                bestUrl,
                 item.title || cleanQuery,
-                item.foreign_landing_url || item.url,
+                item.foreign_landing_url || item.url || bestUrl,
                 'openverse',
               );
             }
@@ -571,73 +1159,156 @@ export class WedocWebResearchService {
       } catch {}
     }
 
+    const images: Array<{
+      url: string;
+      viewUrl: string;
+      alt: string;
+      sourceUrl: string;
+      source: string;
+      width?: number;
+      height?: number;
+    }> = [];
+
+    if (!localize) {
+      for (const c of candidates.slice(0, cap)) {
+        images.push({ ...c, viewUrl: `/api/wedoc/image-proxy?url=${encodeURIComponent(c.url)}` });
+      }
+      return { ok: images.length > 0, query: cleanQuery, images };
+    }
+
+    // Verify and localize candidates into /api/wedoc/media/... so they NEVER break in Chat or Work Pages
+    for (const c of candidates) {
+      if (images.length >= cap) break;
+      const fetched = await this.fetchProxiedImage(c.url);
+      if (fetched.ok && fetched.buffer && fetched.contentType) {
+        const saved = this.saveBufferAsMedia(
+          fetched.buffer,
+          fetched.contentType,
+          c.alt || cleanQuery,
+          '',
+          c.sourceUrl,
+        );
+        if (saved.ok && saved.viewUrl) {
+          images.push({
+            url: saved.viewUrl,
+            viewUrl: saved.viewUrl,
+            alt: c.alt,
+            sourceUrl: c.sourceUrl,
+            source: c.source,
+            width: saved.width,
+            height: saved.height,
+          });
+        }
+      }
+    }
+
     return { ok: images.length > 0, query: cleanQuery, images };
   }
 
   /**
-   * Automatically verify and localize external `![alt](https://...)` images before writing Markdown
-   * to a WeDoc page. Downloads verified images locally into `/api/wedoc/media/...` so they never break
-   * on hotlink/Cloudflare rules; if a webpage URL (like ResearchGate) cannot be fetched as an image,
-   * searches Wikimedia Commons/Openverse for a verified figure or falls back cleanly to a clickable link.
+   * Automatically verify and localize external `![alt](https://...)` and `<img src="https://...">` images
+   * before rendering in AI Chat OR writing to a WeDoc page. Handles balanced parentheses in Wikimedia URLs,
+   * optional markdown titles, and linked images. Downloads verified images locally into `/api/wedoc/media/...`
+   * so they render 100% reliably offline and online.
    */
   async materializeMarkdownImages(markdown: string): Promise<string> {
     const src = String(markdown || '');
-    if (!src.includes('![')) return src;
+    if (!src.includes('![') && !src.includes('<img')) return src;
 
-    const matches: Array<{ full: string; alt: string; url: string }> = [];
-    const imgRe = /!\[([^\]]*)\]\((https?:\/\/[^\s)]+)\)/g;
-    let m: RegExpExecArray | null;
-    while ((m = imgRe.exec(src)) !== null && matches.length < 10) {
-      matches.push({ full: m[0], alt: m[1] || '', url: m[2] });
+    // Extract markdown images with balanced parentheses support
+    const matches: Array<{ full: string; alt: string; url: string; kind: 'md' | 'html' }> = [];
+
+    let i = 0;
+    while (i < src.length && matches.length < 12) {
+      if (src[i] === '!' && src[i + 1] === '[') {
+        const altClose = src.indexOf(']', i + 2);
+        if (altClose !== -1 && src[altClose + 1] === '(') {
+          let depth = 0;
+          let j = altClose + 1;
+          while (j < src.length) {
+            if (src[j] === '(') depth += 1;
+            else if (src[j] === ')') {
+              depth -= 1;
+              if (depth === 0) break;
+            }
+            j += 1;
+          }
+          if (depth === 0 && j < src.length) {
+            const alt = src.slice(i + 2, altClose).trim();
+            let rawTarget = src.slice(altClose + 2, j).trim();
+            if (rawTarget.startsWith('<') && rawTarget.includes('>')) {
+              rawTarget = rawTarget.slice(1, rawTarget.indexOf('>')).trim();
+            } else {
+              const titleSplit = rawTarget.match(/^(\S+)\s+["'(].*$/);
+              if (titleSplit) rawTarget = titleSplit[1];
+            }
+            if (/^https?:\/\//i.test(rawTarget)) {
+              matches.push({
+                full: src.slice(i, j + 1),
+                alt,
+                url: rawTarget,
+                kind: 'md',
+              });
+            }
+            i = j + 1;
+            continue;
+          }
+        }
+      }
+      i += 1;
     }
+
+    // Also catch raw HTML <img src="https://..."> tags
+    const htmlImgRe = /<img\b[^>]*\bsrc=["'](https?:\/\/[^"']+)["'][^>]*>/gi;
+    let hm: RegExpExecArray | null;
+    while ((hm = htmlImgRe.exec(src)) !== null && matches.length < 12) {
+      const altM = hm[0].match(/\balt=["']([^"']*)["']/i);
+      matches.push({
+        full: hm[0],
+        alt: altM ? altM[1] : '',
+        url: hm[1],
+        kind: 'html',
+      });
+    }
+
     if (matches.length === 0) return src;
 
     let result = src;
-    const saveBufferAsMedia = (buf: Buffer, contentType: string, label: string): string => {
-      const extMap: Record<string, string> = {
-        'image/png': 'png',
-        'image/jpeg': 'jpg',
-        'image/webp': 'webp',
-        'image/gif': 'gif',
-        'image/svg+xml': 'svg',
-      };
-      const ext = extMap[contentType.toLowerCase()] || 'jpg';
-      const slug =
-        String(label || 'figure')
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '')
-          .slice(0, 42) || 'figure';
-      const fileName = `${slug}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${ext}`;
-      const dir = this.resolveWorkspaceDownloadsDir('');
-      fs.writeFileSync(path.join(dir, fileName), buf);
-      return `/api/wedoc/media/${encodeURIComponent(fileName)}`;
-    };
-
     for (const item of matches) {
       let replacement = '';
       const fetched = await this.fetchProxiedImage(item.url);
       if (fetched.ok && fetched.buffer && fetched.contentType) {
-        const localViewUrl = saveBufferAsMedia(fetched.buffer, fetched.contentType, item.alt);
-        replacement = `![${item.alt}](${localViewUrl})`;
-      } else {
-        // Blocked webpage/figure URL (e.g. ResearchGate 403) — try resolving a real open diagram matching alt
+        const saved = this.saveBufferAsMedia(
+          fetched.buffer,
+          fetched.contentType,
+          item.alt || 'figure',
+          '',
+          item.url,
+        );
+        if (saved.ok && saved.viewUrl) {
+          replacement =
+            item.kind === 'html'
+              ? item.full.replace(item.url, saved.viewUrl)
+              : `![${item.alt}](${saved.viewUrl})`;
+        }
+      }
+
+      if (!replacement) {
+        // Blocked or dead external URL — try resolving a real open diagram/photo matching alt text
         let resolvedFallback = false;
         const cleanAlt = item.alt.replace(/[^a-zA-Z0-9\s-]/g, ' ').trim();
         if (cleanAlt.length >= 4) {
-          const found = await this.findImages(cleanAlt, 2);
-          for (const cand of found.images) {
-            const f2 = await this.fetchProxiedImage(cand.url);
-            if (f2.ok && f2.buffer && f2.contentType) {
-              const localViewUrl = saveBufferAsMedia(f2.buffer, f2.contentType, item.alt);
-              replacement = `![${item.alt}](${localViewUrl})\n*Original figure reference: [${item.url}](${item.url})*`;
-              resolvedFallback = true;
-              break;
-            }
+          const found = await this.findImages(cleanAlt, 1, true);
+          if (found.ok && found.images[0]?.viewUrl) {
+            const localViewUrl = found.images[0].viewUrl;
+            replacement =
+              item.kind === 'html'
+                ? item.full.replace(item.url, localViewUrl)
+                : `![${item.alt}](${localViewUrl})\n*Source: [${found.images[0].sourceUrl}](${found.images[0].sourceUrl})*`;
+            resolvedFallback = true;
           }
         }
         if (!resolvedFallback) {
-          // Never leave a broken <img> icon in a WeDoc page — degrade cleanly to a clickable link!
           replacement = `[View Figure: ${item.alt || item.url}](${item.url})`;
         }
       }

@@ -10,7 +10,8 @@ export type BrowserUseAction =
   | 'back'
   | 'forward'
   | 'inspect'
-  | 'extract';
+  | 'extract'
+  | 'screenshot';
 
 export interface BrowserBridgeCommand {
   commandId: string;

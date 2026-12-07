@@ -175,6 +175,13 @@ export async function fetchOllamaModels(
   return res.data;
 }
 
+export interface AttachedChatImage {
+  viewUrl?: string;
+  dataUrl?: string;
+  mimeType?: string;
+  name?: string;
+}
+
 export async function sendWedocAiChat(
   payload: {
     prompt: string;
@@ -185,6 +192,7 @@ export async function sendWedocAiChat(
     allowBrowser?: boolean;
     enableTools?: boolean;
     browserContext?: { url?: string; title?: string; content?: string };
+    attachedImages?: AttachedChatImage[];
     config: WedocAiConfig;
   },
   signal?: AbortSignal,
@@ -213,7 +221,8 @@ export interface BrowserBridgeCommand {
     | "back"
     | "forward"
     | "inspect"
-    | "extract";
+    | "extract"
+    | "screenshot";
   args: Record<string, any>;
 }
 
@@ -254,6 +263,7 @@ export async function streamWedocAiChat(
     liveBrowserAvailable?: boolean;
     enableTools?: boolean;
     browserContext?: { url?: string; title?: string; content?: string };
+    attachedImages?: AttachedChatImage[];
     config: WedocAiConfig;
   },
   handlers: WedocStreamHandlers,
@@ -484,6 +494,60 @@ export async function saveBrowserPageToWedoc(payload: {
   error?: string;
 }> {
   const res = await api.post("/wedoc/browser/save-page", payload);
+  return res.data;
+}
+
+export async function uploadWorkspaceImage(payload: {
+  imageDataUrl: string;
+  caption?: string;
+  sourceUrl?: string;
+  subfolder?: string;
+}): Promise<{
+  ok: boolean;
+  fileName?: string;
+  viewUrl?: string;
+  width?: number;
+  height?: number;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/media/upload", payload);
+  return res.data;
+}
+
+export async function cropFitWorkspaceImage(payload: {
+  src: string;
+  aspectRatio?: string;
+  crop?: { xPct?: number; yPct?: number; widthPct?: number; heightPct?: number };
+  fitWidth?: number | "full" | "medium" | "compact";
+  caption?: string;
+}): Promise<{
+  ok: boolean;
+  fileName?: string;
+  viewUrl?: string;
+  width?: number;
+  height?: number;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/media/crop-fit", payload);
+  return res.data;
+}
+
+export async function insertImageToWedocPage(payload: {
+  pageSlugOrId?: string;
+  imageUrl: string;
+  alt?: string;
+  width?: number | string;
+  align?: "left" | "center" | "right";
+  caption?: string;
+  spaceSlug?: string;
+  pageTitle?: string;
+}): Promise<{
+  ok: boolean;
+  viewUrl?: string;
+  page?: { id: string; slugId: string; title: string; spaceSlug: string; spaceName: string; navigateTo?: string };
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/media/insert-to-page", payload);
   return res.data;
 }
 

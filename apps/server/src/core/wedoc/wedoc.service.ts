@@ -367,14 +367,17 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   {
     name: 'take_web_screenshot',
     description:
-      'Capture a viewable PNG screenshot of any live webpage URL and save it into the user workspace Screenshots folder so it can be viewed directly in Chat or embedded in a page.',
+      'Capture a viewable PNG screenshot of the currently open Edge Browser tab (or a specific webpage URL) and save it into the user workspace Screenshots folder so it can be viewed directly in Chat or embedded in a page.',
     parameters: {
       type: 'object',
       properties: {
-        url: { type: 'string', description: 'Full https:// URL to capture.' },
+        url: {
+          type: 'string',
+          description: 'Optional full https:// URL to capture. Omit to screenshot the user currently open browser tab.',
+        },
         caption: { type: 'string', description: 'Short descriptive label for the screenshot.' },
       },
-      required: ['url'],
+      required: [],
     },
   },
   {
@@ -393,14 +396,107 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   {
     name: 'find_web_images',
     description:
-      'Search Wikimedia Commons and Openverse for verified, direct, downloadable image URLs (scientific diagrams, schematics, medical devices, photos) with zero Cloudflare blocks. ALWAYS use this instead of guessing or embedding webpage URLs like researchgate.net/figure/...',
+      'Search Wikipedia, Wikimedia Commons, and Openverse for relevant images, automatically verify and localize them into /api/wedoc/media/... so they ALWAYS render reliably in both Chat and WeDoc pages.',
     parameters: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'Image search query (e.g. "bioartificial kidney diagram").' },
-        limit: { type: 'number', description: 'Number of images (1-8, default 5).' },
+        query: { type: 'string', description: 'Image search query (e.g. "photosynthesis light reactions diagram").' },
+        limit: { type: 'number', description: 'Number of images (1-6, default 4).' },
       },
       required: ['query'],
+    },
+  },
+  {
+    name: 'generate_image',
+    description:
+      'Generate a custom AI image (illustration, artwork, photo, hero banner, diagram) using the user configured image-capable model (Gemini / Imagen or OpenAI / OpenRouter), optionally crop & fit it to a WeDoc page aspect ratio and width, and save it to /api/wedoc/media/... so it displays in Chat and on Work Pages.',
+    parameters: {
+      type: 'object',
+      properties: {
+        prompt: { type: 'string', description: 'Detailed visual prompt describing the image to generate.' },
+        aspectRatio: {
+          type: 'string',
+          description: 'Optional aspect ratio preset for clean page fit: 16:9, 4:3, 3:2, 1:1, 2:1, 9:16, 3:4.',
+          enum: ['16:9', '4:3', '3:2', '1:1', '2:1', '9:16', '3:4'],
+        },
+        fitWidth: {
+          type: 'string',
+          description: 'Optional target page fit width: full (1200px), medium (760px), or compact (480px).',
+          enum: ['full', 'medium', 'compact'],
+        },
+        caption: { type: 'string', description: 'Short caption / filename label for the image.' },
+      },
+      required: ['prompt'],
+    },
+  },
+  {
+    name: 'create_svg_visual',
+    description:
+      'Create a crisp, clean vector diagram, architecture chart, flowchart, timeline, or schematic as an SVG saved locally to /api/wedoc/media/... Works on EVERY model (including local Ollama and Claude) even when raster image generation is unavailable.',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Short descriptive title for the visual.' },
+        svgCode: {
+          type: 'string',
+          description: 'Complete self-contained <svg viewBox="0 0 800 450" xmlns="http://www.w3.org/2000/svg">...</svg> markup with clean typography, solid background, and high contrast.',
+        },
+      },
+      required: ['title', 'svgCode'],
+    },
+  },
+  {
+    name: 'crop_fit_image',
+    description:
+      'Crop and resize ANY image (/api/wedoc/media/... or https://...) to fit a WeDoc work page cleanly using an aspect ratio preset (16:9, 4:3, 3:2, 1:1, 2:1, 9:16), optional custom percentage crop box, and page width (full/medium/compact).',
+    parameters: {
+      type: 'object',
+      properties: {
+        imageUrl: { type: 'string', description: 'Local /api/wedoc/media/... URL or external https:// image URL.' },
+        aspectRatio: {
+          type: 'string',
+          description: 'Target aspect ratio crop: 16:9, 4:3, 3:2, 1:1, 2:1, 9:16, 3:4.',
+          enum: ['16:9', '4:3', '3:2', '1:1', '2:1', '9:16', '3:4'],
+        },
+        fitWidth: {
+          type: 'string',
+          description: 'Target page width: full (1200px), medium (760px), or compact (480px).',
+          enum: ['full', 'medium', 'compact'],
+        },
+        cropX: { type: 'number', description: 'Optional left crop start in percent (0-95).' },
+        cropY: { type: 'number', description: 'Optional top crop start in percent (0-95).' },
+        cropWidth: { type: 'number', description: 'Optional crop width in percent (5-100).' },
+        cropHeight: { type: 'number', description: 'Optional crop height in percent (5-100).' },
+        caption: { type: 'string', description: 'Short label for the cropped image.' },
+      },
+      required: ['imageUrl'],
+    },
+  },
+  {
+    name: 'insert_image_to_page',
+    description:
+      'Insert a verified/cropped image directly into the user active or specified WeDoc work page with clean page-fit width and alignment so it renders immediately in the document.',
+    parameters: {
+      type: 'object',
+      properties: {
+        imageUrl: { type: 'string', description: 'Local /api/wedoc/media/... URL or verified https:// image URL.' },
+        pageIdOrSlug: {
+          type: 'string',
+          description: 'Optional target page slugId, UUID, or title. Omit to insert into the user active open page.',
+        },
+        alt: { type: 'string', description: 'Alt text / figure title.' },
+        width: {
+          type: 'number',
+          description: 'Rendered width in pixels on the WeDoc page (e.g. 760 for article width, 1000 for wide banner, 480 for compact).',
+        },
+        align: {
+          type: 'string',
+          description: 'Horizontal alignment on the page: left, center, or right.',
+          enum: ['left', 'center', 'right'],
+        },
+        caption: { type: 'string', description: 'Optional italic caption shown below the image.' },
+      },
+      required: ['imageUrl'],
     },
   },
   {
@@ -800,6 +896,131 @@ export class WedocService {
     };
   }
 
+  /**
+   * Localize (if external) and insert a cleanly fitted image directly into a WeDoc work page.
+   * Appends cleanly so existing user content is never lost.
+   */
+  async insertImageIntoPage(
+    user: User,
+    workspaceId: string,
+    params: {
+      pageSlugOrId?: string;
+      imageUrl: string;
+      alt?: string;
+      width?: number | string;
+      align?: 'left' | 'center' | 'right';
+      caption?: string;
+      spaceSlug?: string;
+      pageTitle?: string;
+    },
+  ) {
+    let finalSrc = String(params.imageUrl || '').trim();
+    if (!finalSrc) {
+      return { ok: false, error: 'Image URL is required.' };
+    }
+
+    // Ensure external URLs or image-proxy URLs are localized into /api/wedoc/media/... before placing on page
+    if (finalSrc.startsWith('/api/wedoc/image-proxy?')) {
+      try {
+        const u = new URL(finalSrc, 'http://localhost');
+        const inner = u.searchParams.get('url');
+        if (inner) finalSrc = inner;
+      } catch {}
+    }
+    if (/^https?:\/\//i.test(finalSrc)) {
+      const fetched = await this.webResearchService.fetchProxiedImage(finalSrc);
+      if (fetched.ok && fetched.buffer && fetched.contentType) {
+        const saved = this.webResearchService.saveBufferAsMedia(
+          fetched.buffer,
+          fetched.contentType,
+          params.alt || params.caption || 'page-figure',
+          '',
+          finalSrc,
+        );
+        if (saved.ok && saved.viewUrl) {
+          finalSrc = saved.viewUrl;
+        }
+      }
+    }
+
+    const safeAlt = String(params.alt || params.caption || 'Figure')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const safeAlign =
+      params.align === 'left' || params.align === 'right' ? params.align : 'center';
+    const numericWidth =
+      typeof params.width === 'number'
+        ? Math.max(180, Math.min(1400, Math.round(params.width)))
+        : typeof params.width === 'string' && /^\d+$/.test(params.width.trim())
+          ? Math.max(180, Math.min(1400, Number(params.width.trim())))
+          : 720;
+
+    const imgHtml = `<img src="${finalSrc}" alt="${safeAlt}" width="${numericWidth}" data-align="${safeAlign}" />`;
+    const captionLine = params.caption
+      ? `\n\n*${String(params.caption).trim()}*`
+      : '';
+    const blockMd = `${imgHtml}${captionLine}`;
+
+    let targetPage = params.pageSlugOrId
+      ? await this.findPage(user.id, workspaceId, params.pageSlugOrId)
+      : null;
+
+    if (!targetPage) {
+      // Create a fresh page in the requested or first accessible Space if no active page exists
+      const space = await this.findSpace(user.id, workspaceId, params.spaceSlug);
+      if (!space) {
+        return { ok: false, error: 'No accessible Space found in your workspace.' };
+      }
+      const created = await this.pageService.create(user.id, workspaceId, {
+        title: String(params.pageTitle || params.alt || params.caption || 'Visual Notes').slice(0, 120),
+        spaceId: space.id,
+        content: blockMd,
+        format: 'markdown',
+      } as any);
+      return {
+        ok: true,
+        viewUrl: finalSrc,
+        page: {
+          id: created.id,
+          slugId: created.slugId,
+          title: created.title,
+          spaceSlug: space.slug,
+          spaceName: space.name,
+          navigateTo: `/s/${space.slug}/p/${created.slugId}`,
+        },
+      };
+    }
+
+    const space = await this.findSpace(user.id, workspaceId, targetPage.spaceId);
+    const hasExistingText = String(targetPage.textContent || '').trim().length > 0;
+    const appendContent = hasExistingText ? `\n\n${blockMd}` : blockMd;
+
+    await this.pageService.update(
+      targetPage,
+      {
+        pageId: targetPage.id,
+        content: appendContent,
+        operation: 'append',
+        format: 'markdown',
+      } as any,
+      user,
+    );
+
+    return {
+      ok: true,
+      viewUrl: finalSrc,
+      page: {
+        id: targetPage.id,
+        slugId: targetPage.slugId,
+        title: targetPage.title || 'Untitled',
+        spaceSlug: space?.slug || '',
+        spaceName: space?.name || '',
+        navigateTo: space ? `/s/${space.slug}/p/${targetPage.slugId}` : undefined,
+      },
+    };
+  }
+
   private async executeAgentTool(
     user: User,
     workspaceId: string,
@@ -814,6 +1035,7 @@ export class WedocService {
       history?: Array<{ role: string; content: string }>;
       workMemory?: string;
       workspaceContext?: string;
+      activePageSlug?: string;
       onEvent?: (ev: WedocAgentStreamEvent) => void;
       visitedUrls: Array<{ url: string; title: string; excerpt?: string }>;
     },
@@ -1459,30 +1681,77 @@ export class WedocService {
           return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
         }
         const rawUrl = String(args?.url || '').trim();
-        const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
-        options.onEvent?.({ type: 'status', payload: { stage: 'capturing', message: `Taking screenshot of ${url}...` } });
-        const shot = await this.browserUseService.captureHeadlessScreenshot(url);
-        if (!shot.ok || !shot.image) {
-          return { ok: false, summary: shot.error || 'Screenshot failed', result: { error: shot.error } };
+        const url = rawUrl
+          ? /^https?:\/\//i.test(rawUrl)
+            ? rawUrl
+            : `https://${rawUrl}`
+          : '';
+        options.onEvent?.({
+          type: 'status',
+          payload: { stage: 'capturing', message: url ? `Taking screenshot of ${url}...` : 'Taking screenshot of active browser tab...' },
+        });
+
+        let imageDataUrl: string | undefined;
+        let finalUrl = url;
+        let hasChallengeNotice = false;
+
+        // 1. Prefer live visible Electron Edge Browser capture so user-opened & signed-in pages render cleanly
+        if (options.liveBrowserAvailable || this.browserBridge.hasLiveClient()) {
+          const liveShot = await this.browserBridge.dispatchCommand({
+            sessionId: options.sessionId || 'chat',
+            action: 'screenshot',
+            args: { url: url || undefined },
+            emitDirect: options.onEvent
+              ? (cmd) => options.onEvent?.({ type: 'browser_command', payload: cmd })
+              : undefined,
+            timeoutMs: 18000,
+          });
+          if (liveShot.ok && liveShot.data?.imageDataUrl) {
+            imageDataUrl = liveShot.data.imageDataUrl;
+            finalUrl = liveShot.data.url || finalUrl;
+            hasChallengeNotice = Boolean(liveShot.data.hasChallengeNotice);
+          }
         }
+
+        // 2. Fallback to headless screenshot if live browser was not available
+        if (!imageDataUrl && finalUrl) {
+          const shot = await this.browserUseService.captureHeadlessScreenshot(finalUrl);
+          if (!shot.ok || !shot.image) {
+            return { ok: false, summary: shot.error || 'Screenshot failed', result: { error: shot.error } };
+          }
+          imageDataUrl = shot.image;
+        }
+
+        if (!imageDataUrl) {
+          return {
+            ok: false,
+            summary: 'No webpage open to screenshot',
+            result: { error: 'Provide a webpage URL or open a page in the Edge Browser first.' },
+          };
+        }
+
         const saved = this.webResearchService.saveScreenshotDataUrl(
-          shot.image,
+          imageDataUrl,
           String(args?.caption || 'web-screenshot'),
-          url,
+          finalUrl,
         );
         if (!saved.ok) {
           return { ok: false, summary: saved.error || 'Could not save screenshot', result: { error: saved.error } };
         }
         options.onEvent?.({
           type: 'browser_frame',
-          payload: { url, title: args?.caption || url, image: shot.image },
+          payload: { url: finalUrl, title: args?.caption || finalUrl, image: imageDataUrl },
         });
         return {
           ok: true,
           summary: `Captured screenshot "${saved.fileName}"`,
           result: {
             ...saved,
-            markdownImage: `![${args?.caption || url}](${saved.viewUrl})\n*Source: [${url}](${url})*`,
+            hasChallengeNotice,
+            note: hasChallengeNotice
+              ? 'This webpage currently shows a sign-in or human verification check. Ask the user to complete it directly in the Edge Browser panel before capturing again.'
+              : undefined,
+            markdownImage: `![${args?.caption || finalUrl}](${saved.viewUrl})\n*Source: [${finalUrl}](${finalUrl})*`,
           },
         };
       }
@@ -1508,14 +1777,160 @@ export class WedocService {
           return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
         }
         const q = String(args?.query || '').trim();
-        options.onEvent?.({ type: 'status', payload: { stage: 'searching', message: `Finding verified images for "${q}"...` } });
-        const found = await this.webResearchService.findImages(q, Number(args?.limit) || 5);
+        options.onEvent?.({ type: 'status', payload: { stage: 'searching', message: `Finding & verifying images for "${q}"...` } });
+        const found = await this.webResearchService.findImages(q, Number(args?.limit) || 4, true);
         return {
           ok: found.ok,
           summary: found.ok
-            ? `Found ${found.images.length} verified viewable image${found.images.length === 1 ? '' : 's'}`
+            ? `Found & verified ${found.images.length} viewable image${found.images.length === 1 ? '' : 's'}`
             : `No verified images found for "${q}"`,
-          result: found,
+          result: {
+            ...found,
+            images: found.images.map((im) => ({
+              ...im,
+              markdownImage: `![${im.alt}](${im.viewUrl})`,
+            })),
+          },
+        };
+      }
+
+      if (toolName === 'generate_image') {
+        const imgPrompt = String(args?.prompt || '').trim();
+        if (!imgPrompt) {
+          return { ok: false, summary: 'Image prompt is required', result: { error: 'Missing prompt' } };
+        }
+        options.onEvent?.({
+          type: 'status',
+          payload: { stage: 'generating_image', message: `Generating image...` },
+        });
+        const generated = await this.webResearchService.generateAiImage({
+          prompt: imgPrompt,
+          config: options.config,
+          aspectRatio: args?.aspectRatio ? String(args.aspectRatio) : undefined,
+          fitWidth: args?.fitWidth as any,
+          caption: args?.caption ? String(args.caption) : imgPrompt.slice(0, 48),
+        });
+        if (!generated.ok || !generated.viewUrl) {
+          return {
+            ok: false,
+            summary: generated.modelSupportsImageGeneration === false
+              ? 'Active model does not support raster image generation'
+              : generated.error || 'Image generation failed',
+            result: generated,
+          };
+        }
+        const label = String(args?.caption || imgPrompt.slice(0, 64));
+        return {
+          ok: true,
+          summary: `Generated image "${generated.fileName}"${generated.width ? ` (${generated.width}x${generated.height})` : ''}`,
+          result: {
+            ...generated,
+            markdownImage: `![${label}](${generated.viewUrl})`,
+            htmlImage: `<img src="${generated.viewUrl}" alt="${label.replace(/"/g, '&quot;')}" width="${Math.min(760, generated.width || 720)}" data-align="center" />`,
+          },
+        };
+      }
+
+      if (toolName === 'create_svg_visual') {
+        const title = String(args?.title || 'Diagram').trim();
+        const svgCode = String(args?.svgCode || '').trim();
+        options.onEvent?.({
+          type: 'status',
+          payload: { stage: 'generating_image', message: `Creating visual "${title}"...` },
+        });
+        const saved = this.webResearchService.saveSvgVisual({ title, svgCode });
+        if (!saved.ok || !saved.viewUrl) {
+          return {
+            ok: false,
+            summary: saved.error || 'Could not save SVG visual',
+            result: saved,
+          };
+        }
+        return {
+          ok: true,
+          summary: `Created visual diagram "${title}"`,
+          result: {
+            ...saved,
+            markdownImage: `![${title}](${saved.viewUrl})`,
+          },
+        };
+      }
+
+      if (toolName === 'crop_fit_image') {
+        const src = String(args?.imageUrl || '').trim();
+        if (!src) {
+          return { ok: false, summary: 'imageUrl is required', result: { error: 'Missing imageUrl' } };
+        }
+        options.onEvent?.({
+          type: 'status',
+          payload: { stage: 'cropping', message: `Cropping & fitting image to page...` },
+        });
+        const cropped = await this.webResearchService.cropAndFitImage({
+          src,
+          aspectRatio: args?.aspectRatio ? String(args.aspectRatio) : undefined,
+          fitWidth: args?.fitWidth as any,
+          crop:
+            args?.cropX !== undefined ||
+            args?.cropY !== undefined ||
+            args?.cropWidth !== undefined ||
+            args?.cropHeight !== undefined
+              ? {
+                  xPct: args?.cropX !== undefined ? Number(args.cropX) : undefined,
+                  yPct: args?.cropY !== undefined ? Number(args.cropY) : undefined,
+                  widthPct: args?.cropWidth !== undefined ? Number(args.cropWidth) : undefined,
+                  heightPct: args?.cropHeight !== undefined ? Number(args.cropHeight) : undefined,
+                }
+              : undefined,
+          caption: args?.caption ? String(args.caption) : undefined,
+        });
+        if (!cropped.ok || !cropped.viewUrl) {
+          return {
+            ok: false,
+            summary: cropped.error || 'Could not crop image',
+            result: cropped,
+          };
+        }
+        const label = String(args?.caption || 'Cropped Figure');
+        return {
+          ok: true,
+          summary: `Cropped & fitted image${cropped.width ? ` (${cropped.width}x${cropped.height})` : ''}`,
+          result: {
+            ...cropped,
+            markdownImage: `![${label}](${cropped.viewUrl})`,
+          },
+        };
+      }
+
+      if (toolName === 'insert_image_to_page') {
+        const src = String(args?.imageUrl || '').trim();
+        if (!src) {
+          return { ok: false, summary: 'imageUrl is required', result: { error: 'Missing imageUrl' } };
+        }
+        options.onEvent?.({
+          type: 'status',
+          payload: { stage: 'writing', message: `Inserting image into WeDoc page...` },
+        });
+        const inserted = await this.insertImageIntoPage(user, workspaceId, {
+          pageSlugOrId: args?.pageIdOrSlug ? String(args.pageIdOrSlug) : options.activePageSlug,
+          imageUrl: src,
+          alt: args?.alt ? String(args.alt) : undefined,
+          width: args?.width !== undefined ? Number(args.width) : 720,
+          align: (args?.align as any) || 'center',
+          caption: args?.caption ? String(args.caption) : undefined,
+        });
+        if (!inserted.ok) {
+          return {
+            ok: false,
+            summary: inserted.error || 'Could not insert image into page',
+            result: inserted,
+          };
+        }
+        return {
+          ok: true,
+          summary: `Inserted image into "${inserted.page?.title || 'WeDoc page'}"`,
+          mutated: 'page',
+          navigateTo: inserted.page?.navigateTo,
+          result: inserted,
         };
       }
 
@@ -1600,12 +2015,20 @@ export class WedocService {
     messages: Array<{ role: 'user' | 'assistant'; content: string }>;
     tools: AgentToolSchema[];
     useNativeTools: boolean;
+    attachedImages?: Array<{ base64: string; mimeType: string; name?: string }>;
   }): Promise<{
     text: string;
     toolCalls: Array<{ tool: string; args: Record<string, any> }>;
   }> {
     const { cfg, systemPrompt, messages, tools, useNativeTools } = params;
+    const attachedImages = (params.attachedImages || []).filter((im) => im && im.base64);
     const provider = cfg.provider || 'ollama';
+    const lastUserIdx = (() => {
+      for (let i = messages.length - 1; i >= 0; i--) {
+        if (messages[i].role === 'user') return i;
+      }
+      return -1;
+    })();
 
     if (provider === 'ollama') {
       const base = String(cfg.ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '');
@@ -1621,11 +2044,16 @@ export class WedocService {
           }))
         : undefined;
 
-      const sendReq = async (includeTools: boolean) => {
+      const sendReq = async (includeTools: boolean, includeImages: boolean) => {
+        const mapped = messages.map((m, idx) =>
+          includeImages && idx === lastUserIdx && attachedImages.length > 0
+            ? { role: m.role, content: m.content, images: attachedImages.map((im) => im.base64) }
+            : m,
+        );
         const body: any = {
           model,
           stream: false,
-          messages: [{ role: 'system', content: systemPrompt }, ...messages],
+          messages: [{ role: 'system', content: systemPrompt }, ...mapped],
         };
         if (includeTools && ollamaTools && ollamaTools.length > 0) {
           body.tools = ollamaTools;
@@ -1637,10 +2065,13 @@ export class WedocService {
         });
       };
 
-      let res = await sendReq(useNativeTools);
+      let res = await sendReq(useNativeTools, attachedImages.length > 0);
+      if (!res.ok && res.status === 400 && attachedImages.length > 0) {
+        res = await sendReq(useNativeTools, false);
+      }
       // Graceful fallback for older Ollama models that don't support native `tools`
       if (!res.ok && res.status === 400 && useNativeTools) {
-        res = await sendReq(false);
+        res = await sendReq(false, false);
       }
       if (!res.ok) {
         const errBody = await res.text().catch(() => '');
@@ -1685,10 +2116,18 @@ export class WedocService {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
       const body: any = {
         systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: messages.map((m) => ({
-          role: m.role === 'assistant' ? 'model' : 'user',
-          parts: [{ text: m.content }],
-        })),
+        contents: messages.map((m, idx) => {
+          const parts: any[] = [{ text: m.content }];
+          if (idx === lastUserIdx && attachedImages.length > 0) {
+            for (const im of attachedImages) {
+              parts.push({ inlineData: { mimeType: im.mimeType, data: im.base64 } });
+            }
+          }
+          return {
+            role: m.role === 'assistant' ? 'model' : 'user',
+            parts,
+          };
+        }),
       };
       if (useNativeTools && tools.length > 0) {
         body.tools = [
@@ -1751,7 +2190,21 @@ export class WedocService {
         model,
         max_tokens: 2048,
         system: systemPrompt,
-        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+        messages: messages.map((m, idx) => {
+          if (idx === lastUserIdx && attachedImages.length > 0) {
+            return {
+              role: m.role,
+              content: [
+                ...attachedImages.map((im) => ({
+                  type: 'image',
+                  source: { type: 'base64', media_type: im.mimeType, data: im.base64 },
+                })),
+                { type: 'text', text: m.content },
+              ],
+            };
+          }
+          return { role: m.role, content: m.content };
+        }),
       };
       if (useNativeTools && tools.length > 0) {
         body.tools = tools.map((t) => ({
@@ -1798,26 +2251,51 @@ export class WedocService {
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     if (cfg.openaiApiKey) headers.Authorization = `Bearer ${cfg.openaiApiKey}`;
 
-    const body: any = {
-      model,
-      messages: [{ role: 'system', content: systemPrompt }, ...messages],
+    const buildOpenAiBody = (includeImages: boolean) => {
+      const mapped = messages.map((m, idx) => {
+        if (includeImages && idx === lastUserIdx && attachedImages.length > 0) {
+          return {
+            role: m.role,
+            content: [
+              { type: 'text', text: m.content },
+              ...attachedImages.map((im) => ({
+                type: 'image_url',
+                image_url: { url: `data:${im.mimeType};base64,${im.base64}` },
+              })),
+            ],
+          };
+        }
+        return m;
+      });
+      const b: any = {
+        model,
+        messages: [{ role: 'system', content: systemPrompt }, ...mapped],
+      };
+      if (useNativeTools && tools.length > 0) {
+        b.tools = tools.map((t) => ({
+          type: 'function',
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.parameters,
+          },
+        }));
+      }
+      return b;
     };
-    if (useNativeTools && tools.length > 0) {
-      body.tools = tools.map((t) => ({
-        type: 'function',
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.parameters,
-        },
-      }));
-    }
 
-    const res = await fetch(`${base}/chat/completions`, {
+    let res = await fetch(`${base}/chat/completions`, {
       method: 'POST',
       headers,
-      body: JSON.stringify(body),
+      body: JSON.stringify(buildOpenAiBody(attachedImages.length > 0)),
     });
+    if (!res.ok && res.status === 400 && attachedImages.length > 0) {
+      res = await fetch(`${base}/chat/completions`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(buildOpenAiBody(false)),
+      });
+    }
     if (!res.ok) {
       const errTxt = await res.text().catch(() => '');
       throw new Error(`OpenAI-compatible API error (${res.status}): ${errTxt.slice(0, 220)}`);
@@ -1862,6 +2340,7 @@ export class WedocService {
       liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
+      attachedImages?: Array<{ viewUrl?: string; dataUrl?: string; mimeType?: string; name?: string }>;
       config?: WedocAiConfigDto;
       onEvent?: (ev: WedocAgentStreamEvent) => void;
     },
@@ -1912,6 +2391,54 @@ export class WedocService {
         slugId: activePage.slugId,
         spaceSlug: spaceById.get(activePage.spaceId)?.slug || '',
       });
+    }
+
+    // Prepare attached user images for multimodal vision AND local workspace reference
+    const resolvedVisionImages: Array<{ base64: string; mimeType: string; name?: string; viewUrl?: string }> = [];
+    if (Array.isArray(params.attachedImages) && params.attachedImages.length > 0) {
+      for (const att of params.attachedImages.slice(0, 4)) {
+        let base64 = '';
+        let mimeType = att.mimeType || 'image/png';
+        let viewUrl = att.viewUrl || '';
+        if (att.dataUrl && att.dataUrl.startsWith('data:image/')) {
+          const m = att.dataUrl.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,([\s\S]+)$/);
+          if (m) {
+            mimeType = m[1];
+            base64 = m[2].replace(/\s+/g, '');
+            if (!viewUrl) {
+              const saved = this.webResearchService.saveScreenshotDataUrl(
+                att.dataUrl,
+                att.name || 'chat-upload',
+                '',
+                'Uploads',
+              );
+              if (saved.ok && saved.viewUrl) viewUrl = saved.viewUrl;
+            }
+          }
+        } else if (viewUrl.startsWith('/api/wedoc/media/')) {
+          const fname = viewUrl.replace(/^\/api\/wedoc\/media\//, '').split('?')[0];
+          const fp = this.webResearchService.resolveMediaFilePath(fname);
+          if (fp) {
+            try {
+              const buf = require('fs').readFileSync(fp);
+              base64 = buf.toString('base64');
+              if (fp.endsWith('.jpg') || fp.endsWith('.jpeg')) mimeType = 'image/jpeg';
+              else if (fp.endsWith('.webp')) mimeType = 'image/webp';
+              else if (fp.endsWith('.gif')) mimeType = 'image/gif';
+            } catch {}
+          }
+        }
+        if (base64) {
+          resolvedVisionImages.push({ base64, mimeType, name: att.name, viewUrl });
+        }
+      }
+      if (resolvedVisionImages.length > 0) {
+        contextSections.push(
+          `### User Attached Images in This Message:\n${resolvedVisionImages
+            .map((im, i) => `- Image ${i + 1} (${im.name || 'attached image'}): ${im.viewUrl || '(inline)'}`)
+            .join('\n')}\nYou can inspect these images directly, crop/fit them with \`crop_fit_image\`, or insert them into a page with \`insert_image_to_page\`.`,
+        );
+      }
     }
 
     if (params.browserContext?.url) {
@@ -2006,7 +2533,11 @@ export class WedocService {
             '- If a website displays a sign-in screen or CAPTCHA/human verification check, stop immediately and ask the user to complete it inside the WeDoc Browser panel, then continue.',
             '- NON-DESTRUCTIVE SAFETY: NEVER delete pages/spaces or clear/overwrite existing writing on a page without explicit user permission. Always use update_page with operation: "append" when adding new work or research to an existing page.',
             '- RESEARCH RULES: Before browsing, state a brief plan (<=5 steps) and what "done" means. Respect hard limits (max 15 steps, max 3 searches, max 5 pages opened, max 2 retries). Stop immediately on loops, captchas, or login walls and report findings + sources + confidence. Do NOT auto-create or edit WeDoc pages during pure research unless the user explicitly asks to save.',
-            '- VIEWABLE MEDIA: ALWAYS use `find_web_images(query)` or `extract_page_media(url)` to obtain real, verified, direct image URLs before embedding `![caption](imageUrl)` in Chat or WeDoc pages. NEVER put a webpage URL (like researchgate.net/figure/...) inside `![caption](url)`. When creating Markdown tables, ALWAYS include a proper header row above the `|---|---|` divider.',
+            '- VIEWABLE MEDIA, GENERATION & PAGE FITTING:\n' +
+              '  1. When the user asks for information WITH images, ALWAYS call `find_web_images(query)` first — it returns verified, pre-localized `/api/wedoc/media/...` URLs (`viewUrl` / `markdownImage`) that are guaranteed to display in Chat and on WeDoc pages. NEVER invent or guess external image URLs.\n' +
+              '  2. When the user asks you to GENERATE an image for their chat or work page, call `generate_image(prompt, aspectRatio?, fitWidth?, caption?)`. If the active provider does not support raster image generation (`modelSupportsImageGeneration: false`), clearly explain that and offer either `create_svg_visual(title, svgCode)` for crisp diagrams/illustrations/charts OR `find_web_images(query)` for real photos.\n' +
+              '  3. To crop and fit ANY image cleanly to a WeDoc work page (banner `16:9`, article figure `4:3`, photo `3:2`, square `1:1`, wide header `2:1`, custom crop region, and page width `full`/`medium`/`compact`), call `crop_fit_image(...)` and then `insert_image_to_page(...)` (or embed the returned `/api/wedoc/media/...` URL inside `create_page`/`update_page`).\n' +
+              '  4. Always include the returned `![caption](/api/wedoc/media/...)` right inside your final chat reply so the user immediately sees the image in Chat as well as on their page!',
             '- Never invent tool results; wait for the tool result before summarizing.',
             '- Do not use emojis in your responses or generated pages.',
           ].join('\n')
@@ -2076,6 +2607,7 @@ export class WedocService {
         messages: conversation,
         tools: availableTools,
         useNativeTools: availableTools.length > 0,
+        attachedImages: step === 0 ? resolvedVisionImages : undefined,
       });
 
       if (!turn.toolCalls || turn.toolCalls.length === 0) {
@@ -2126,15 +2658,23 @@ export class WedocService {
         const stageLabel =
           call.tool === 'web_search' || call.tool === 'deep_web_research'
             ? 'Searching web...'
-            : call.tool.startsWith('browser_') || call.tool === 'browse_url' || call.tool === 'read_page'
-              ? 'Reading page...'
-              : call.tool === 'take_web_screenshot'
-                ? 'Taking screenshot...'
-                : call.tool === 'download_web_file'
-                  ? 'Downloading file...'
-                  : call.tool === 'create_page' || call.tool === 'update_page'
-                    ? 'Writing to WeDoc...'
-                    : `Running ${call.tool}...`;
+            : call.tool === 'find_web_images'
+              ? 'Finding verified images...'
+              : call.tool === 'generate_image' || call.tool === 'create_svg_visual'
+                ? 'Generating visual...'
+                : call.tool === 'crop_fit_image'
+                  ? 'Cropping & fitting image...'
+                  : call.tool === 'insert_image_to_page'
+                    ? 'Inserting image into page...'
+                    : call.tool.startsWith('browser_') || call.tool === 'browse_url' || call.tool === 'read_page'
+                      ? 'Reading page...'
+                      : call.tool === 'take_web_screenshot'
+                        ? 'Taking screenshot...'
+                        : call.tool === 'download_web_file'
+                          ? 'Downloading file...'
+                          : call.tool === 'create_page' || call.tool === 'update_page'
+                            ? 'Writing to WeDoc...'
+                            : `Running ${call.tool}...`;
 
         onEvent?.({
           type: 'status',
@@ -2159,6 +2699,7 @@ export class WedocService {
           history: conversation.slice(-12),
           workMemory: params.workMemory,
           workspaceContext: contextSections.slice(0, 2).join('\n\n'),
+          activePageSlug: params.activePageSlug,
           onEvent,
           visitedUrls,
         });
@@ -2210,9 +2751,16 @@ export class WedocService {
       }
     }
 
+    // Always verify & localize any external image URLs in the final chat reply so images NEVER fail in Chat!
+    const materializedReply = finalReply.trim()
+      ? await this.webResearchService
+          .materializeMarkdownImages(finalReply.trim())
+          .catch(() => finalReply.trim())
+      : 'Done.';
+
     const resultPayload = {
       ok: true,
-      reply: finalReply.trim() || 'Done.',
+      reply: materializedReply,
       stopReason,
       sources,
       actions,

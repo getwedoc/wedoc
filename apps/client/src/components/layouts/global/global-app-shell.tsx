@@ -10,6 +10,16 @@ import {
   mobileSidebarAtom,
   sidebarWidthAtom,
 } from "@/components/layouts/global/hooks/atoms/sidebar-atom.ts";
+import {
+  computeDockedLayout,
+  wedocAiOpenAtom,
+  wedocAiWidthAtom,
+  wedocBrowserOpenAtom,
+  wedocBrowserWidthAtom,
+  wedocDockResizingAtom,
+  wedocViewportWidthAtom,
+} from "@/features/wedoc/wedoc-dock-atoms.ts";
+import { WedocAiDrawer } from "@/features/wedoc/wedoc-ai-drawer.tsx";
 import { SpaceSidebar } from "@/features/space/components/sidebar/space-sidebar.tsx";
 import { lazyWithPrefetch } from "@/lib/lazy-prefetch.ts";
 
@@ -37,14 +47,65 @@ export default function GlobalAppShell({
   const { t } = useTranslation();
   useTrialEndAction(!sessionPending);
   const [mobileOpened, setMobileOpened] = useAtom(mobileSidebarAtom);
-  const [desktopOpened] = useAtom(desktopSidebarAtom);
+  const [desktopOpened, setDesktopOpened] = useAtom(desktopSidebarAtom);
   const [{ isAsideOpen, tab: asideTab }, setAsideState] =
     useAtom(asideStateAtom);
   const [sidebarWidth, setSidebarWidth] = useAtom(sidebarWidthAtom);
+  const [aiOpen] = useAtom(wedocAiOpenAtom);
+  const [aiWidth] = useAtom(wedocAiWidthAtom);
+  const [browserOpen] = useAtom(wedocBrowserOpenAtom);
+  const [browserWidth] = useAtom(wedocBrowserWidthAtom);
+  const [dockResizing] = useAtom(wedocDockResizingAtom);
+  const [viewportWidth, setViewportWidth] = useAtom(wedocViewportWidthAtom);
   const [isResizing, setIsResizing] = useState(false);
   const [announcementsHeight, setAnnouncementsHeight] = useState(0);
   const licenseReminder = useLicenseReminder();
   const sidebarRef = useRef(null);
+  const autoCollapsedSidebarRef = useRef(false);
+
+  // Track window width for responsive app + right-edge dock layout
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, [setViewportWidth]);
+
+  const dockLayout = computeDockedLayout({
+    viewportWidth,
+    aiOpen,
+    aiWidth,
+    browserOpen,
+    browserWidth,
+  });
+
+  // Push & resize the entire AppShell responsively whenever AI and/or Browser dock is opened
+  useEffect(() => {
+    const root = document.documentElement;
+    const offset = dockLayout.dockRightOffset;
+    root.style.setProperty("--wedoc-dock-right", `${offset}px`);
+    root.dataset.wedocDockOpen = offset > 0 ? "true" : "false";
+    root.dataset.wedocDockResizing = dockResizing ? "true" : "false";
+    root.dataset.wedocDockCompact = dockLayout.isHeaderCompact ? "true" : "false";
+    return () => {
+      root.style.setProperty("--wedoc-dock-right", "0px");
+      root.dataset.wedocDockOpen = "false";
+      root.dataset.wedocDockResizing = "false";
+      root.dataset.wedocDockCompact = "false";
+    };
+  }, [dockLayout.dockRightOffset, dockLayout.isHeaderCompact, dockResizing]);
+
+  // Auto-collapse left sidebar when docked panels leave tight room for the document editor
+  useEffect(() => {
+    const anyDockOpen = (aiOpen || browserOpen) && !dockLayout.isOverlayMode;
+    if (anyDockOpen && dockLayout.remainingAppWidth < 740 && desktopOpened) {
+      autoCollapsedSidebarRef.current = true;
+      setDesktopOpened(false);
+    } else if (!anyDockOpen && autoCollapsedSidebarRef.current) {
+      autoCollapsedSidebarRef.current = false;
+      setDesktopOpened(true);
+    }
+  }, [aiOpen, browserOpen, dockLayout.isOverlayMode, dockLayout.remainingAppWidth, desktopOpened, setDesktopOpened]);
 
   const startResizing = React.useCallback((mouseDownEvent) => {
     mouseDownEvent.preventDefault();
@@ -232,6 +293,7 @@ export default function GlobalAppShell({
         </AppShell.Aside>
       )}
     </AppShell>
+    {!sessionPending && <WedocAiDrawer />}
     </>
   );
 }

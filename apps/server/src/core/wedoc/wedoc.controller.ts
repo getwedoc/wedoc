@@ -62,6 +62,7 @@ export class WedocController {
       liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
+      attachedImages?: Array<{ viewUrl?: string; dataUrl?: string; mimeType?: string; name?: string }>;
       config?: WedocAiConfigDto;
     },
   ) {
@@ -89,6 +90,7 @@ export class WedocController {
       liveBrowserAvailable?: boolean;
       enableTools?: boolean;
       browserContext?: { url?: string; title?: string; content?: string };
+      attachedImages?: Array<{ viewUrl?: string; dataUrl?: string; mimeType?: string; name?: string }>;
       config?: WedocAiConfigDto;
     },
     @Res() res: FastifyReply,
@@ -232,7 +234,7 @@ export class WedocController {
     const workspaceContext = await this.wedocService
       .getBriefResearchContext(user.id, workspace.id, body?.activePageSlug)
       .catch(() => '');
-    return this.browserUseService.runDeepResearch({
+    const result = await this.browserUseService.runDeepResearch({
       task: body?.task || '',
       startUrl: body?.startUrl,
       maxSteps: body?.maxSteps,
@@ -244,6 +246,12 @@ export class WedocController {
       config: body?.config,
       skillsContext,
     });
+    if (result?.finalResult) {
+      result.finalResult = await this.webResearchService
+        .materializeMarkdownImages(result.finalResult)
+        .catch(() => result.finalResult);
+    }
+    return result;
   }
 
   @Post('browser-use/run-stream')
@@ -292,7 +300,7 @@ export class WedocController {
       .catch(() => '');
 
     try {
-      await this.browserUseService.runDeepResearch(
+      const doneRes = await this.browserUseService.runDeepResearch(
         {
           task: body?.task || '',
           startUrl: body?.startUrl,
@@ -305,9 +313,25 @@ export class WedocController {
           config: body?.config,
           skillsContext,
         },
-        (ev) => sendEvt(ev.event, ev),
+        (ev) => {
+          // Hold terminal 'done' so we can localize any external images before sending to chat!
+          if (ev.event === 'done') return;
+          sendEvt(ev.event, ev);
+        },
         controller.signal,
       );
+      if (doneRes?.ok) {
+        const localized = doneRes.finalResult
+          ? await this.webResearchService
+              .materializeMarkdownImages(doneRes.finalResult)
+              .catch(() => doneRes.finalResult)
+          : 'Research completed.';
+        sendEvt('done', {
+          ...doneRes,
+          event: 'done',
+          finalResult: localized,
+        });
+      }
     } catch (err: any) {
       sendEvt('error', { error: err?.message || 'Deep research stream failed.' });
     } finally {
@@ -413,6 +437,9 @@ export class WedocController {
       '.jpeg': 'image/jpeg',
       '.webp': 'image/webp',
       '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+      '.avif': 'image/avif',
+      '.bmp': 'image/bmp',
       '.pdf': 'application/pdf',
       '.mp4': 'video/mp4',
       '.webm': 'video/webm',
@@ -425,7 +452,66 @@ export class WedocController {
     const contentType = mimeMap[ext] || 'application/octet-stream';
     res.header('Content-Type', contentType);
     res.header('Cache-Control', 'private, max-age=3600');
+    res.header('X-Content-Type-Options', 'nosniff');
+    if (contentType === 'image/svg+xml') {
+      res.header('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+    }
     res.send(fs.createReadStream(filePath));
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('media/upload')
+  async uploadWorkspaceMedia(
+    @Body() body: { imageDataUrl: string; caption?: string; sourceUrl?: string; subfolder?: string },
+  ) {
+    if (!body?.imageDataUrl) {
+      return { ok: false, error: 'imageDataUrl is required.' };
+    }
+    return this.webResearchService.saveScreenshotDataUrl(
+      body.imageDataUrl,
+      body.caption || 'image',
+      body.sourceUrl || '',
+      body.subfolder || 'Uploads',
+    );
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('media/crop-fit')
+  async cropFitWorkspaceMedia(
+    @Body()
+    body: {
+      src: string;
+      aspectRatio?: string;
+      crop?: { xPct?: number; yPct?: number; widthPct?: number; heightPct?: number };
+      fitWidth?: number | 'full' | 'medium' | 'compact';
+      caption?: string;
+    },
+  ) {
+    return this.webResearchService.cropAndFitImage(body || { src: '' });
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('media/insert-to-page')
+  async insertImageToPage(
+    @AuthUser() user: User,
+    @AuthWorkspace() workspace: Workspace,
+    @Body()
+    body: {
+      pageSlugOrId?: string;
+      imageUrl: string;
+      alt?: string;
+      width?: number | string;
+      align?: 'left' | 'center' | 'right';
+      caption?: string;
+      spaceSlug?: string;
+      pageTitle?: string;
+    },
+  ) {
+    try {
+      return await this.wedocService.insertImageIntoPage(user, workspace.id, body);
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Could not insert image into page.' };
+    }
   }
 
   @HttpCode(HttpStatus.OK)

@@ -446,14 +446,9 @@ function createWindow() {
     return { action: "deny" };
   });
 
-  // Configure embedded WeDoc AI Research Browser (<webview>) so links & popups stay live inside the panel
+  // Configure embedded WeDoc Edge Browser (<webview>) so links & popups stay live inside the panel
   app.on("web-contents-created", (_event, contents) => {
     if (contents.getType() === "webview") {
-      try {
-        contents.setUserAgent(
-          "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7_1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        );
-      } catch {}
       contents.setWindowOpenHandler(({ url }) => {
         if (/^https?:\/\//i.test(url)) {
           contents.loadURL(url).catch(() => {});
@@ -562,6 +557,11 @@ function buildAppMenu() {
           label: "AI & MCP Assistant",
           accelerator: "CmdOrCtrl+Shift+A",
           click: () => dispatchInPageEvent("wedoc:open-ai-drawer"),
+        },
+        {
+          label: "Toggle Edge Browser",
+          accelerator: "CmdOrCtrl+Shift+B",
+          click: () => dispatchInPageEvent("wedoc:toggle-browser"),
         },
       ],
     },
