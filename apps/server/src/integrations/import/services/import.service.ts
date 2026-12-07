@@ -1,5 +1,9 @@
-import { BadRequestException, Injectable, Logger } from '@nestjs/common';
+import { Injectable, BadRequestException, Logger } from '@nestjs/common';
 import { PageRepo } from '@docmost/db/repos/page/page.repo';
+import { AttachmentRepo } from '@docmost/db/repos/attachment/attachment.repo';
+import { AttachmentType } from '../../../core/attachment/attachment.constants';
+import { getAttachmentFolderPath } from '../../../core/attachment/attachment.utils';
+import * as mammoth from 'mammoth';
 import { MultipartFile } from '@fastify/multipart';
 import * as path from 'path';
 import {
@@ -39,6 +43,7 @@ export class ImportService {
 
   constructor(
     private readonly pageRepo: PageRepo,
+    private readonly attachmentRepo: AttachmentRepo,
     private readonly storageService: StorageService,
     @InjectKysely() private readonly db: KyselyDB,
     @InjectQueue(QueueName.FILE_TASK_QUEUE)
@@ -53,28 +58,36 @@ export class ImportService {
     workspaceId: string,
   ) {
     const file = await filePromise;
-    const fileBuffer = await bufferMultipartFile(file);
     const fileExtension = path.extname(file.filename).toLowerCase();
     const fileName = sanitizeFileName(
       path.basename(file.filename, fileExtension),
     );
+
+    // Special streaming path for PDFs so even huge multi-hundred-MB PDFs import cleanly with inline PDF viewer
+    if (fileExtension === '.pdf') {
+      return this.importPdfAsEmbeddedPage(
+        file,
+        fileName,
+        userId,
+        spaceId,
+        workspaceId,
+      );
+    }
+
+    const fileBuffer = await bufferMultipartFile(file);
     const fileContent = fileBuffer.toString();
 
     let prosemirrorState = null;
     let createdPage = null;
 
-    // For DOCX, we need the page ID upfront so images can reference it
-    const pageId =
-      fileExtension === '.docx' || fileExtension === '.pdf'
-        ? uuid7()
-        : undefined;
+    const pageId = fileExtension === '.docx' ? uuid7() : undefined;
 
     try {
-      if (fileExtension.endsWith('.md')) {
+      if (fileExtension === '.md' || fileExtension === '.markdown') {
         prosemirrorState = await this.processMarkdown(fileContent);
-      } else if (fileExtension.endsWith('.html')) {
+      } else if (fileExtension === '.html' || fileExtension === '.htm') {
         prosemirrorState = await this.processHTML(fileContent, spaceId);
-      } else if (fileExtension.endsWith('.docx')) {
+      } else if (fileExtension === '.docx') {
         prosemirrorState = await this.processDocx(
           fileBuffer,
           workspaceId,
@@ -82,13 +95,12 @@ export class ImportService {
           pageId,
           userId,
         );
-      } else if (fileExtension.endsWith('.pdf')) {
-        prosemirrorState = await this.processPdf(
-          fileBuffer,
-          workspaceId,
-          spaceId,
-          pageId,
-          userId,
+      } else if (
+        ['.txt', '.csv', '.json', '.xml', '.yaml', '.yml'].includes(fileExtension)
+      ) {
+        prosemirrorState = await this.processPlainText(
+          fileContent,
+          fileExtension,
         );
       }
     } catch (err) {
@@ -160,6 +172,92 @@ export class ImportService {
     }
   }
 
+  async processPlainText(textInput: string, ext: string): Promise<any> {
+    const escapeHtml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    if (ext === '.txt') {
+      const paragraphs = String(textInput || '')
+        .split(/\r?\n\r?\n/)
+        .map((block) => `<p>${escapeHtml(block).replace(/\r?\n/g, '<br/>')}</p>`)
+        .join('');
+      return this.processHTML(paragraphs || '<p></p>');
+    }
+    const lang = ext.replace('.', '');
+    const html = `<pre><code class="language-${lang}">${escapeHtml(textInput || '')}</code></pre>`;
+    return this.processHTML(html);
+  }
+
+  async importPdfAsEmbeddedPage(
+    file: MultipartFile,
+    pageTitle: string,
+    userId: string,
+    spaceId: string,
+    workspaceId: string,
+  ) {
+    const safeFileName = `${sanitizeFileName(pageTitle) || 'document'}.pdf`.slice(0, 255);
+    const attachmentId = uuid7();
+    const folderPath = getAttachmentFolderPath(AttachmentType.File, workspaceId);
+    const filePath = `${folderPath}/${attachmentId}/${safeFileName}`;
+
+    const fileSize = await streamMultipartFile(file, (stream) =>
+      this.storageService.uploadStream(filePath, stream),
+    );
+
+    const pagePosition = await this.getNewPagePosition(spaceId);
+    const pdfSrc = `/api/files/${attachmentId}/${encodeURIComponent(safeFileName)}`;
+    const prosemirrorJson = {
+      type: 'doc',
+      content: [
+        {
+          type: 'pdf',
+          attrs: {
+            src: pdfSrc,
+            name: safeFileName,
+            attachmentId,
+            size: fileSize,
+            width: 800,
+            height: 680,
+          },
+        },
+        {
+          type: 'paragraph',
+        },
+      ],
+    };
+
+    const createdPage = await this.pageRepo.insertPage({
+      slugId: generateSlugId(),
+      title: pageTitle || 'Imported PDF',
+      content: prosemirrorJson,
+      textContent: pageTitle || safeFileName,
+      ydoc: await this.createYdoc(prosemirrorJson),
+      position: pagePosition,
+      spaceId,
+      creatorId: userId,
+      workspaceId,
+      lastUpdatedById: userId,
+    });
+
+    await this.attachmentRepo.insertAttachment({
+      id: attachmentId,
+      fileName: safeFileName,
+      filePath,
+      fileSize,
+      fileExt: '.pdf',
+      mimeType: 'application/pdf',
+      type: AttachmentType.File,
+      creatorId: userId,
+      pageId: createdPage.id,
+      spaceId,
+      workspaceId,
+    });
+
+    return createdPage;
+  }
+
   async processDocx(
     fileBuffer: Buffer,
     workspaceId: string,
@@ -167,33 +265,13 @@ export class ImportService {
     pageId: string,
     userId: string,
   ): Promise<any> {
-    let DocxImportModule: any;
     try {
-      // eslint-disable-next-line @typescript-eslint/no-require-imports
-      DocxImportModule = require('./../../../ee/document-import/docx-import.service');
+      const converted = await mammoth.convertToHtml({ buffer: fileBuffer });
+      return this.processHTML(converted.value || '<p></p>', spaceId);
     } catch (err) {
-      this.logger.error(
-        'DOCX import requested but EE module not bundled in this build',
-      );
-      throw new BadRequestException(
-        'This feature requires a valid enterprise license.',
-      );
+      this.logger.error('Failed to convert DOCX with mammoth', err);
+      throw new BadRequestException('Failed to import Word (.docx) document.');
     }
-
-    const docxImportService = this.moduleRef.get(
-      DocxImportModule.DocxImportService,
-      { strict: false },
-    );
-
-    const html = await docxImportService.convertDocxToHtml(
-      fileBuffer,
-      workspaceId,
-      spaceId,
-      pageId,
-      userId,
-    );
-
-    return this.processHTML(html);
   }
 
   async processPdf(

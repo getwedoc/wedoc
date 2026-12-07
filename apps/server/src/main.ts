@@ -70,7 +70,11 @@ async function bootstrap() {
 
   app.useWebSocketAdapter(redisIoAdapter);
 
-  await app.register(fastifyMultipart);
+  await app.register(fastifyMultipart, {
+    limits: {
+      fileSize: Number.MAX_SAFE_INTEGER,
+    },
+  });
   await app.register(fastifyCookie);
 
   const environmentService = app.get(EnvironmentService);

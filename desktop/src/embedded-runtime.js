@@ -468,8 +468,8 @@ class EmbeddedWedocRuntime {
       STORAGE_DRIVER: "local",
       WEDOC_STORAGE_PATH: storageDir,
       DISABLE_TELEMETRY: "true",
-      FILE_UPLOAD_SIZE_LIMIT: "50mb",
-      FILE_IMPORT_SIZE_LIMIT: "200mb",
+      FILE_UPLOAD_SIZE_LIMIT: "unlimited",
+      FILE_IMPORT_SIZE_LIMIT: "unlimited",
     };
 
     this.serverProc = spawn(process.execPath, [paths.serverMain], {

@@ -520,6 +520,17 @@ function buildAppMenu() {
         },
         { type: "separator" },
         {
+          label: "Import Files...",
+          accelerator: "CmdOrCtrl+Shift+I",
+          click: () => dispatchInPageEvent("wedoc:open-import"),
+        },
+        {
+          label: "Export Page / Space...",
+          accelerator: "CmdOrCtrl+Shift+E",
+          click: () => dispatchInPageEvent("wedoc:open-export"),
+        },
+        { type: "separator" },
+        {
           label: "Knowledge Graph",
           accelerator: "CmdOrCtrl+Shift+G",
           click: () => dispatchInPageEvent("wedoc:open-graph"),
@@ -610,6 +621,15 @@ function createTray() {
           fs.mkdirSync(dir, { recursive: true });
           shell.openPath(dir);
         },
+      },
+      { type: "separator" },
+      {
+        label: "Import Files...",
+        click: () => dispatchInPageEvent("wedoc:open-import"),
+      },
+      {
+        label: "Export Page / Space...",
+        click: () => dispatchInPageEvent("wedoc:open-export"),
       },
       { type: "separator" },
       {

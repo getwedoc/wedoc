@@ -13,6 +13,7 @@ import React, { useEffect, useState } from "react";
 import TopMenu from "@/components/layouts/global/top-menu.tsx";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
+  IconArrowsLeftRight,
   IconFolders,
   IconSparkles,
   IconTopologyStar3,
@@ -24,6 +25,10 @@ import {
   WedocWorkspacesModal,
   WorkspacesModalTab,
 } from "@/features/wedoc/wedoc-workspaces-modal.tsx";
+import {
+  ImportExportTab,
+  WedocImportExportModal,
+} from "@/features/wedoc/wedoc-import-export-modal.tsx";
 import useToggleAside from "@/hooks/use-toggle-aside.tsx";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { useAtom } from "jotai";
@@ -77,6 +82,8 @@ export function AppHeader() {
   const [lanModalOpened, setLanModalOpened] = useState(false);
   const [workspacesModalOpened, setWorkspacesModalOpened] = useState(false);
   const [workspacesTab, setWorkspacesTab] = useState<WorkspacesModalTab>("local");
+  const [importExportOpened, setImportExportOpened] = useState(false);
+  const [importExportTab, setImportExportTab] = useState<ImportExportTab>("import");
 
   useEffect(() => {
     const onOpenGraph = () => navigate("/graph");
@@ -94,12 +101,35 @@ export function AppHeader() {
       setWorkspacesTab("remote");
       setWorkspacesModalOpened(true);
     };
+    const onOpenImport = () => {
+      setImportExportTab("import");
+      setImportExportOpened(true);
+    };
+    const onOpenExport = () => {
+      setImportExportTab("export");
+      setImportExportOpened(true);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
+        const key = e.key.toLowerCase();
+        if (key === "i") {
+          e.preventDefault();
+          onOpenImport();
+        } else if (key === "e") {
+          e.preventDefault();
+          onOpenExport();
+        }
+      }
+    };
     window.addEventListener("wedoc:open-graph", onOpenGraph);
     window.addEventListener("wedoc:open-lan-share", onOpenLan);
     window.addEventListener("wedoc:open-ai-drawer", onOpenAi);
     window.addEventListener("wedoc:open-workspaces", onOpenWorkspaces);
     window.addEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
     window.addEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
+    window.addEventListener("wedoc:open-import", onOpenImport);
+    window.addEventListener("wedoc:open-export", onOpenExport);
+    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("wedoc:open-graph", onOpenGraph);
       window.removeEventListener("wedoc:open-lan-share", onOpenLan);
@@ -107,6 +137,9 @@ export function AppHeader() {
       window.removeEventListener("wedoc:open-workspaces", onOpenWorkspaces);
       window.removeEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
       window.removeEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
+      window.removeEventListener("wedoc:open-import", onOpenImport);
+      window.removeEventListener("wedoc:open-export", onOpenExport);
+      window.removeEventListener("keydown", onKeyDown);
     };
   }, [navigate]);
 
@@ -176,6 +209,18 @@ export function AppHeader() {
         </div>
 
         <Group px={"sm"} gap="xs" wrap="nowrap">
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconArrowsLeftRight size={15} stroke={1.9} />}
+            onClick={() => {
+              setImportExportTab("import");
+              setImportExportOpened(true);
+            }}
+            visibleFrom="md"
+          >
+            Import / Export
+          </Button>
           <Button
             component={Link}
             to="/graph"
@@ -288,6 +333,11 @@ export function AppHeader() {
         opened={workspacesModalOpened}
         initialTab={workspacesTab}
         onClose={() => setWorkspacesModalOpened(false)}
+      />
+      <WedocImportExportModal
+        opened={importExportOpened}
+        initialTab={importExportTab}
+        onClose={() => setImportExportOpened(false)}
       />
     </>
   );

@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import ms, { StringValue } from 'ms';
+import * as bytes from 'bytes';
 
 @Injectable()
 export class EnvironmentService {
@@ -94,11 +95,29 @@ export class EnvironmentService {
   }
 
   getFileUploadSizeLimit(): string {
-    return this.getConfigValue('FILE_UPLOAD_SIZE_LIMIT', '50mb');
+    return this.getConfigValue('FILE_UPLOAD_SIZE_LIMIT', 'unlimited');
+  }
+
+  getFileUploadSizeLimitBytes(): number | undefined {
+    const raw = String(this.getFileUploadSizeLimit() || '').trim().toLowerCase();
+    if (!raw || raw === 'unlimited' || raw === 'none' || raw === '0') {
+      return undefined;
+    }
+    const parsed = bytes(raw);
+    return parsed && parsed > 0 ? parsed : undefined;
   }
 
   getFileImportSizeLimit(): string {
-    return this.getConfigValue('FILE_IMPORT_SIZE_LIMIT', '200mb');
+    return this.getConfigValue('FILE_IMPORT_SIZE_LIMIT', 'unlimited');
+  }
+
+  getFileImportSizeLimitBytes(): number | undefined {
+    const raw = String(this.getFileImportSizeLimit() || '').trim().toLowerCase();
+    if (!raw || raw === 'unlimited' || raw === 'none' || raw === '0') {
+      return undefined;
+    }
+    const parsed = bytes(raw);
+    return parsed && parsed > 0 ? parsed : undefined;
   }
 
   getAwsS3AccessKeyId(): string {

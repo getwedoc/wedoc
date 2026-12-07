@@ -97,8 +97,8 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
   const zipFileRef = useRef<() => void>(null);
 
   const canUseConfluence = useHasFeature(Feature.CONFLUENCE_IMPORT);
-  const canUseDocx = useHasFeature(Feature.DOCX_IMPORT);
-  const canUsePdf = useHasFeature(Feature.PDF_IMPORT);
+  const canUseDocx = true;
+  const canUsePdf = true;
   const upgradeLabel = useUpgradeLabel();
 
   const handleZipUpload = async (selectedFile: File, source: string) => {
@@ -247,7 +247,7 @@ function ImportFormatSelection({ spaceId, onClose }: ImportFormatSelection) {
     }, 3000);
   }, [fileTaskId]);
 
-  const maxSingleFileSize = bytes("30mb");
+  const maxSingleFileSize = getFileImportSizeLimit();
 
   const handleFileUpload = async (selectedFiles: File[]) => {
     if (!selectedFiles) {

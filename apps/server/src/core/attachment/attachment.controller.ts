@@ -121,12 +121,16 @@ export class AttachmentController {
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
   ) {
-    const maxFileSize = bytes(this.environmentService.getFileUploadSizeLimit());
+    const maxFileSize = this.environmentService.getFileUploadSizeLimitBytes();
 
     let file = null;
     try {
       file = await req.file({
-        limits: { fileSize: maxFileSize, fields: 6, files: 1 },
+        limits: {
+          ...(maxFileSize ? { fileSize: maxFileSize } : { fileSize: Number.MAX_SAFE_INTEGER }),
+          fields: 6,
+          files: 1,
+        },
       });
     } catch (err: any) {
       this.logger.error(err.message);

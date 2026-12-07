@@ -16,7 +16,7 @@ const path = require("path");
 const readline = require("readline");
 
 const APP_NAME = "WeDoc";
-const APP_VERSION = "2.6.2";
+const APP_VERSION = "2.6.3";
 
 const USER_DATA_DIR =
   process.env.WEDOC_DATA_DIR ||

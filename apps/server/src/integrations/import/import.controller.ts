@@ -52,21 +52,37 @@ export class ImportController {
     @AuthUser() user: User,
     @AuthWorkspace() workspace: Workspace,
   ) {
-    const validFileExtensions = ['.md', '.html', '.docx', '.pdf'];
+    const validFileExtensions = [
+      '.md',
+      '.markdown',
+      '.html',
+      '.htm',
+      '.txt',
+      '.docx',
+      '.pdf',
+      '.csv',
+      '.json',
+      '.xml',
+      '.yaml',
+      '.yml',
+    ];
 
-    const sizeLimit = '30mb';
-    const maxFileSize = bytes(sizeLimit);
+    const maxFileSize = this.environmentService.getFileImportSizeLimitBytes();
 
     let file = null;
     try {
       file = await req.file({
-        limits: { fileSize: maxFileSize, fields: 4, files: 1 },
+        limits: {
+          fileSize: maxFileSize ?? Number.MAX_SAFE_INTEGER,
+          fields: 4,
+          files: 1,
+        },
       });
     } catch (err: any) {
       this.logger.error(err.message);
       if (err?.statusCode === 413) {
         throw new PayloadTooLargeException(
-          `File too large. Exceeds the ${sizeLimit} import limit`,
+          `File too large. Exceeds the ${this.environmentService.getFileImportSizeLimit()} import limit`,
         );
       }
     }
@@ -103,7 +119,7 @@ export class ImportController {
     } catch (err: any) {
       if (err?.statusCode === 413) {
         throw new PayloadTooLargeException(
-          `File too large. Exceeds the ${sizeLimit} import limit`,
+          `File too large. Exceeds the ${this.environmentService.getFileImportSizeLimit()} import limit`,
         );
       }
       throw err;
@@ -112,9 +128,17 @@ export class ImportController {
     const ext = path.extname(file.filename).toLowerCase();
     const sourceMap: Record<string, string> = {
       '.md': 'markdown',
+      '.markdown': 'markdown',
       '.html': 'html',
+      '.htm': 'html',
+      '.txt': 'text',
       '.docx': 'docx',
       '.pdf': 'pdf',
+      '.csv': 'csv',
+      '.json': 'json',
+      '.xml': 'xml',
+      '.yaml': 'yaml',
+      '.yml': 'yaml',
     };
 
     if (createdPage) {
@@ -144,12 +168,16 @@ export class ImportController {
   ) {
     const validFileExtensions = ['.zip'];
 
-    const maxFileSize = bytes(this.environmentService.getFileImportSizeLimit());
+    const maxFileSize = this.environmentService.getFileImportSizeLimitBytes();
 
     let file = null;
     try {
       file = await req.file({
-        limits: { fileSize: maxFileSize, fields: 3, files: 1 },
+        limits: {
+          fileSize: maxFileSize ?? Number.MAX_SAFE_INTEGER,
+          fields: 3,
+          files: 1,
+        },
       });
     } catch (err: any) {
       this.logger.error(err.message);

@@ -95,13 +95,19 @@ export function getFileUrl(src: string) {
 }
 
 export function getFileUploadSizeLimit() {
-  const limit = getConfigValue("FILE_UPLOAD_SIZE_LIMIT", "50mb");
-  return bytes(limit);
+  const limit = String(getConfigValue("FILE_UPLOAD_SIZE_LIMIT", "unlimited")).trim().toLowerCase();
+  if (!limit || limit === "unlimited" || limit === "none" || limit === "0") {
+    return Number.POSITIVE_INFINITY;
+  }
+  return bytes(limit) ?? Number.POSITIVE_INFINITY;
 }
 
 export function getFileImportSizeLimit() {
-  const limit = getConfigValue("FILE_IMPORT_SIZE_LIMIT", "200mb");
-  return bytes(limit);
+  const limit = String(getConfigValue("FILE_IMPORT_SIZE_LIMIT", "unlimited")).trim().toLowerCase();
+  if (!limit || limit === "unlimited" || limit === "none" || limit === "0") {
+    return Number.POSITIVE_INFINITY;
+  }
+  return bytes(limit) ?? Number.POSITIVE_INFINITY;
 }
 
 export function getDrawioUrl() {

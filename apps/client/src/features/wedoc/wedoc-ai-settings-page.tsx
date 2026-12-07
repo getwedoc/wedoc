@@ -25,7 +25,7 @@ import {
   WedocAiConfig,
 } from "@/features/wedoc/wedoc-api";
 
-const WEDOC_APP_VERSION = "2.6.2";
+const WEDOC_APP_VERSION = "2.6.3";
 
 const MCP_TOOLS = [
   {

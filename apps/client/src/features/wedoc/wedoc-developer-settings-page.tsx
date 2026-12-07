@@ -100,7 +100,7 @@ export default function WedocDeveloperSettingsPage() {
               Developer &amp; Docker (Optional)
             </Title>
             <Badge variant="outline" size="md">
-              WeDoc v2.6.2
+              WeDoc v2.6.3
             </Badge>
           </Group>
           <Text size="sm" c="dimmed" mt={6}>

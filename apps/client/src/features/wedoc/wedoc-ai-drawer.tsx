@@ -367,7 +367,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 <Text size="sm" fw={700}>
                   WeDoc Desktop MCP
                 </Text>
-                <Code>wedoc · v2.6.2</Code>
+                <Code>wedoc · v2.6.3</Code>
               </Group>
               <Text size="xs" c="dimmed" mt={4}>
                 8 live tools: workspace info, spaces, pages, search, read, knowledge graph, create space, and create page.
