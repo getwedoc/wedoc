@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useLocation, useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   ActionIcon,
   Badge,
@@ -7,6 +8,7 @@ import {
   Button,
   Code,
   Group,
+  Loader,
   Portal,
   Select,
   SimpleGrid,
@@ -18,30 +20,42 @@ import {
   useComputedColorScheme,
 } from "@mantine/core";
 import {
+  IconArrowDown,
   IconArrowUp,
   IconArrowsHorizontal,
+  IconBolt,
   IconCheck,
   IconCopy,
   IconCpu,
+  IconExternalLink,
   IconEye,
   IconEyeOff,
+  IconGlobe,
   IconMessageCircle,
   IconPlayerStop,
   IconPlugConnected,
   IconRefresh,
   IconSparkles,
   IconTrash,
+  IconWand,
   IconX,
 } from "@tabler/icons-react";
 import {
   copyToClipboard,
+  fetchAiSkills,
   fetchOllamaModels,
   loadAiConfig,
   saveAiConfig,
-  sendWedocAiChat,
+  streamWedocAiChat,
+  WedocAgentAction,
   WedocAiConfig,
+  WedocAiSkill,
 } from "@/features/wedoc/wedoc-api";
 import { NeuralThinkingVisualizer } from "@/features/wedoc/neural-thinking-visualizer";
+import {
+  BrowserResearchState,
+  WedocAiBrowserPanel,
+} from "@/features/wedoc/wedoc-ai-browser-panel";
 
 interface WedocAiDrawerProps {
   opened: boolean;
@@ -52,50 +66,63 @@ interface ChatMsg {
   role: "user" | "assistant" | "error";
   content: string;
   sources?: Array<{ id: string; title: string; slugId: string; spaceSlug: string }>;
+  actions?: WedocAgentAction[];
+  visitedUrls?: Array<{ url: string; title: string; excerpt?: string }>;
 }
 
 type PanelTab = "chat" | "providers" | "mcp";
 
 const WIDTH_STORAGE_KEY = "wedoc_ai_panel_width_v2";
 const CLARITY_STORAGE_KEY = "wedoc_ai_panel_clarity_v3";
-const MIN_PANEL_WIDTH = 340;
-const DEFAULT_PANEL_WIDTH = 460;
+const MIN_PANEL_WIDTH = 360;
+const DEFAULT_PANEL_WIDTH = 470;
 const MAX_PANEL_WIDTH = 980;
+const BROWSER_PANE_WIDTH = 520;
 
 const THINKING_PHASES = [
   "Reading workspace context...",
   "Firing neural pathways...",
-  "Linking concepts across pages...",
+  "Selecting superpower tools...",
   "Synthesizing response...",
 ];
 
 const MCP_TOOLS_LIST = [
-  { name: "get_workspace_info", desc: "Version, save folder, live counts" },
-  { name: "list_spaces", desc: "All folders (Spaces) in workspace" },
+  { name: "get_workspace_info", desc: "Version, save folder & live counts" },
+  { name: "list_workspaces", desc: "All local WeDoc workspaces on disk" },
+  { name: "create_workspace", desc: "Create a new isolated local workspace" },
+  { name: "list_spaces", desc: "All Space folders in workspace" },
+  { name: "create_space", desc: "Create a Space folder live" },
+  { name: "update_space", desc: "Rename or edit a Space" },
+  { name: "delete_space", desc: "Move a Space to Trash" },
   { name: "list_pages", desc: "Pages across folders or a Space" },
   { name: "search_pages", desc: "Full-text search across documents" },
-  { name: "read_page", desc: "Full page text & incoming backlinks" },
+  { name: "read_page", desc: "Read full page text & backlinks" },
+  { name: "create_page", desc: "Create rich Markdown page live" },
+  { name: "update_page", desc: "Edit/append/replace page live" },
+  { name: "move_page", desc: "Move a page into another Space" },
+  { name: "delete_page", desc: "Soft-delete a page to Trash" },
   { name: "get_knowledge_graph", desc: "Nodes, links & parent hierarchy" },
-  { name: "create_space", desc: "Create a Space folder live" },
-  { name: "create_page", desc: "Create a page live inside WeDoc" },
+  { name: "web_search", desc: "Live web research search engine" },
+  { name: "browse_url", desc: "Read and extract live web pages" },
+  { name: "list_skills", desc: "Read active & imported AI Skills" },
 ];
 
-function clampPanelWidth(raw: number): number {
-  const viewportMax =
-    typeof window !== "undefined"
-      ? Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, window.innerWidth - 36))
-      : MAX_PANEL_WIDTH;
-  return Math.max(MIN_PANEL_WIDTH, Math.min(viewportMax, Math.round(raw)));
+function clampPanelWidth(raw: number, browserOpen: boolean): number {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1360;
+  const maxAllowed = browserOpen
+    ? Math.max(MIN_PANEL_WIDTH, Math.min(1260, vw - 28))
+    : Math.max(MIN_PANEL_WIDTH, Math.min(MAX_PANEL_WIDTH, vw - 36));
+  return Math.max(MIN_PANEL_WIDTH, Math.min(maxAllowed, Math.round(raw)));
 }
 
 function loadSavedWidth(): number {
   try {
     const val = Number(localStorage.getItem(WIDTH_STORAGE_KEY));
     if (Number.isFinite(val) && val >= MIN_PANEL_WIDTH) {
-      return clampPanelWidth(val);
+      return clampPanelWidth(val, false);
     }
   } catch {}
-  return clampPanelWidth(DEFAULT_PANEL_WIDTH);
+  return clampPanelWidth(DEFAULT_PANEL_WIDTH, false);
 }
 
 function loadSavedClarity(): "frost" | "clear" {
@@ -106,8 +133,18 @@ function loadSavedClarity(): "frost" | "clear" {
   return "frost";
 }
 
+function extractActivePageSlug(pathname: string): string | undefined {
+  const m = pathname.match(/\/p\/([^/?#]+)/i);
+  if (!m) return undefined;
+  const raw = decodeURIComponent(m[1]);
+  const parts = raw.split("-");
+  return parts[parts.length - 1] || raw;
+}
+
 export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const navigate = useNavigate();
+  const location = useLocation();
+  const queryClient = useQueryClient();
   const colorScheme = useComputedColorScheme("light");
   const isDark = colorScheme === "dark";
 
@@ -116,60 +153,124 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   const [isResizing, setIsResizing] = useState(false);
   const [clarity, setClarity] = useState<"frost" | "clear">(() => loadSavedClarity());
 
+  // Live Research Browser state
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const [allowBrowser, setAllowBrowser] = useState(true);
+  const [mobilePane, setMobilePane] = useState<"ai" | "browser">("ai");
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1360,
+  );
+  const [browserState, setBrowserState] = useState<BrowserResearchState>({
+    url: "https://en.wikipedia.org",
+    title: "WeDoc Research Browser",
+    aiActive: false,
+    aiActivityLabel: "",
+    visited: [],
+  });
+  const [attachedBrowserContext, setAttachedBrowserContext] = useState<{
+    url: string;
+    title: string;
+    content: string;
+  } | null>(null);
+
+  const [skills, setSkills] = useState<WedocAiSkill[]>([]);
   const [cfg, setCfg] = useState<WedocAiConfig>(() => loadAiConfig());
   const [messages, setMessages] = useState<ChatMsg[]>([
     {
       role: "assistant",
       content:
-        "Ask anything across your WeDoc workspace. Drag the left edge to resize, or connect free local Ollama, Gemini, Claude, or OpenAI.",
+        "WeDoc AI is ready with full workspace superpowers and live web research. Ask me to create spaces, draft or edit pages directly, create new local workspaces, or research topics live in the built-in browser.",
     },
   ]);
   const [prompt, setPrompt] = useState("");
   const [useRag, setUseRag] = useState(true);
   const [sending, setSending] = useState(false);
+  const [liveStatusText, setLiveStatusText] = useState("");
+  const [liveActions, setLiveActions] = useState<WedocAgentAction[]>([]);
   const [thinkingPhaseIdx, setThinkingPhaseIdx] = useState(0);
   const [thinkingElapsed, setThinkingElapsed] = useState(0);
   const [ollamaInfo, setOllamaInfo] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
   const [copiedLabel, setCopiedLabel] = useState("");
   const [copiedMsgIdx, setCopiedMsgIdx] = useState<number | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const abortRef = useRef<AbortController | null>(null);
-  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const chatScrollRef = useRef<HTMLDivElement | null>(null);
+  const pinnedToBottomRef = useRef(true);
   const resizeStartXRef = useRef(0);
   const resizeStartWidthRef = useRef(DEFAULT_PANEL_WIDTH);
 
-  const isWide = panelWidth >= 580;
+  const canSplitBrowser = browserOpen && viewportWidth >= 900;
+  const effectivePanelWidth = canSplitBrowser
+    ? Math.min(viewportWidth - 28, Math.max(panelWidth + BROWSER_PANE_WIDTH, 920))
+    : Math.min(viewportWidth - 24, panelWidth);
+  const aiColumnWidth = canSplitBrowser ? Math.max(380, Math.min(540, panelWidth)) : effectivePanelWidth;
+  const isWide = aiColumnWidth >= 540;
 
-  // Keep panel responsive whenever the browser/desktop window is resized
+  const activeSkillsCount = useMemo(() => skills.filter((s) => s.enabled).length, [skills]);
+
+  // Load AI skills when panel opens
+  useEffect(() => {
+    if (!opened) return;
+    fetchAiSkills()
+      .then((res) => {
+        if (res?.ok && Array.isArray(res.skills)) {
+          setSkills(res.skills);
+        }
+      })
+      .catch(() => {});
+  }, [opened]);
+
+  // Keep panel responsive on window resize
   useEffect(() => {
     const onWinResize = () => {
-      setPanelWidth((prev) => clampPanelWidth(prev));
+      setViewportWidth(window.innerWidth);
+      setPanelWidth((prev) => clampPanelWidth(prev, false));
     };
     window.addEventListener("resize", onWinResize);
     return () => window.removeEventListener("resize", onWinResize);
   }, []);
 
-  // Escape closes panel cleanly
+  // Escape closes panel
   useEffect(() => {
     if (!opened) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        onClose();
-      }
+      if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [opened, onClose]);
 
-  // Smoothly auto-scroll chat stream as messages arrive or thinking starts
-  useEffect(() => {
-    if (opened && activeTab === "chat") {
-      messagesEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-    }
-  }, [messages, sending, opened, activeTab]);
+  const scrollChatToBottom = useCallback((smooth = true) => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: smooth ? "smooth" : "auto",
+    });
+    pinnedToBottomRef.current = true;
+    setShowScrollToBottom(false);
+  }, []);
 
-  // Cycle living neural thinking phase labels and elapsed seconds
+  // Track user's scroll position so manual scrolling up is NEVER fought by auto-scroll
+  const handleChatScroll = useCallback(() => {
+    const el = chatScrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const nearBottom = distFromBottom < 72;
+    pinnedToBottomRef.current = nearBottom;
+    setShowScrollToBottom(!nearBottom && el.scrollHeight > el.clientHeight + 80);
+  }, []);
+
+  // Only auto-scroll if user is already at the bottom
+  useEffect(() => {
+    if (opened && activeTab === "chat" && pinnedToBottomRef.current) {
+      scrollChatToBottom(true);
+    }
+  }, [messages, liveActions, sending, opened, activeTab, scrollChatToBottom]);
+
+  // Cycle living neural thinking timer
   useEffect(() => {
     if (!sending) {
       setThinkingPhaseIdx(0);
@@ -185,7 +286,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     return () => window.clearInterval(timer);
   }, [sending]);
 
-  // Drag-to-resize left edge with pointer capture
+  // Drag-to-resize left edge
   const handleResizePointerDown = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
       e.preventDefault();
@@ -201,7 +302,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     (e: React.PointerEvent<HTMLDivElement>) => {
       if (!isResizing) return;
       const deltaX = resizeStartXRef.current - e.clientX;
-      const next = clampPanelWidth(resizeStartWidthRef.current + deltaX);
+      const next = clampPanelWidth(resizeStartWidthRef.current + deltaX, false);
       setPanelWidth(next);
     },
     [isResizing],
@@ -223,12 +324,12 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
   const cyclePanelWidth = () => {
     const presets = [
-      420,
+      430,
       580,
-      clampPanelWidth(Math.round((window.innerWidth || 1280) * 0.56)),
+      clampPanelWidth(Math.round((window.innerWidth || 1280) * 0.56), false),
     ];
     const next = presets.find((p) => p > panelWidth + 24) ?? presets[0];
-    const clamped = clampPanelWidth(next);
+    const clamped = clampPanelWidth(next, false);
     setPanelWidth(clamped);
     try {
       localStorage.setItem(WIDTH_STORAGE_KEY, String(clamped));
@@ -275,9 +376,29 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       abortRef.current = null;
     }
     setSending(false);
+    setBrowserState((prev) => ({ ...prev, aiActive: false, aiActivityLabel: "" }));
   };
 
-  const handleSend = async (textOverride?: string) => {
+  const executeClientAction = async (
+    action: NonNullable<WedocAgentAction["clientAction"]>,
+  ) => {
+    if (action.type === "create_workspace") {
+      const desktop = (window as any)?.wedocDesktop;
+      if (desktop?.createWorkspace) {
+        try {
+          await desktop.createWorkspace({
+            name: action.name,
+            parentDir: action.parentDir,
+          });
+        } catch {}
+      }
+    }
+  };
+
+  const handleSend = async (
+    textOverride?: string,
+    extraBrowserCtx?: { url: string; title: string; content: string },
+  ) => {
     const clean = (textOverride ?? prompt).trim();
     if (!clean || sending) return;
     if (!textOverride) setPrompt("");
@@ -287,37 +408,116 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       .slice(-6)
       .map((m) => ({ role: m.role, content: m.content }));
 
+    const bCtx = extraBrowserCtx || attachedBrowserContext || undefined;
+    if (attachedBrowserContext) setAttachedBrowserContext(null);
+
+    pinnedToBottomRef.current = true;
     setMessages((prev) => [...prev, { role: "user", content: clean }]);
+    setLiveActions([]);
+    setLiveStatusText("Analyzing request...");
     setSending(true);
+
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let finished = false;
+    const accumulatedActions: WedocAgentAction[] = [];
+
     try {
-      const res = await sendWedocAiChat(
+      await streamWedocAiChat(
         {
           prompt: clean,
+          activePageSlug: extractActivePageSlug(location.pathname),
           history,
           useWorkspaceRag: useRag,
+          allowBrowser,
+          enableTools: true,
+          browserContext: bCtx,
           config: cfg,
+        },
+        {
+          onStatus: (st) => {
+            if (st?.message) setLiveStatusText(st.message);
+          },
+          onBrowser: (b) => {
+            // Auto-open the Live Research Browser whenever AI navigates or searches!
+            setBrowserOpen(true);
+            setBrowserState((prev) => {
+              const nextVisited =
+                b.url && b.action !== "search"
+                  ? [
+                      ...prev.visited.filter((v) => v.url !== b.url),
+                      { url: b.url, title: b.title || b.url },
+                    ].slice(-10)
+                  : prev.visited;
+              return {
+                url: b.url || prev.url,
+                title: b.title || prev.title,
+                aiActive: true,
+                aiActivityLabel:
+                  b.action === "search"
+                    ? `Searching web: "${b.query || ""}"`
+                    : b.action === "reading"
+                      ? `Reading: ${b.title || b.url}`
+                      : `Navigating to ${b.url || ""}`,
+                visited: nextVisited,
+              };
+            });
+          },
+          onToolStart: (act) => {
+            accumulatedActions.push(act);
+            setLiveActions([...accumulatedActions]);
+            setLiveStatusText(act.summary || `Running ${act.tool}...`);
+          },
+          onToolResult: (act) => {
+            const idx = accumulatedActions.findIndex((a) => a.id === act.id);
+            if (idx >= 0) accumulatedActions[idx] = act;
+            else accumulatedActions.push(act);
+            setLiveActions([...accumulatedActions]);
+
+            // Refresh UI immediately when AI creates/edits spaces or pages!
+            if (act.mutated === "space" || act.mutated === "page") {
+              queryClient.invalidateQueries();
+            }
+            if (act.clientAction) {
+              executeClientAction(act.clientAction);
+            }
+          },
+          onDone: (data) => {
+            finished = true;
+            setMessages((prev) => [
+              ...prev,
+              {
+                role: "assistant",
+                content: data.reply || "Done.",
+                sources: data.sources || [],
+                actions: data.actions?.length ? data.actions : [...accumulatedActions],
+                visitedUrls: data.visitedUrls || [],
+              },
+            ]);
+          },
+          onError: (errMsg) => {
+            finished = true;
+            setMessages((prev) => [
+              ...prev,
+              { role: "error", content: errMsg || "AI request failed. Check Providers settings." },
+            ]);
+          },
         },
         controller.signal,
       );
-      if (!res.ok) {
+
+      if (!finished && !controller.signal.aborted) {
         setMessages((prev) => [
           ...prev,
-          { role: "error", content: res.error || "AI request failed. Check Providers settings." },
-        ]);
-      } else {
-        setMessages((prev) => [
-          ...prev,
-          { role: "assistant", content: res.reply || "", sources: res.sources || [] },
+          { role: "error", content: "Stream ended unexpectedly. Check your AI provider." },
         ]);
       }
     } catch (err: any) {
-      if (err?.name === "CanceledError" || err?.code === "ERR_CANCELED" || controller.signal.aborted) {
+      if (err?.name === "AbortError" || controller.signal.aborted) {
         setMessages((prev) => [
           ...prev,
-          { role: "assistant", content: "Generation stopped." },
+          { role: "assistant", content: "Generation stopped.", actions: [...accumulatedActions] },
         ]);
       } else {
         setMessages((prev) => [
@@ -328,6 +528,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     } finally {
       abortRef.current = null;
       setSending(false);
+      setLiveActions([]);
+      setLiveStatusText("");
+      setBrowserState((prev) => ({ ...prev, aiActive: false, aiActivityLabel: "" }));
     }
   };
 
@@ -373,7 +576,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       {
         role: "assistant",
         content:
-          "Conversation cleared. Ask anything across your workspace or switch providers anytime.",
+          "Conversation cleared. Ask me to research live websites, create spaces, edit pages directly, or build a new workspace.",
       },
     ]);
   };
@@ -381,6 +584,8 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   if (!opened) return null;
 
   const tabIndex = activeTab === "chat" ? 0 : activeTab === "providers" ? 1 : 2;
+  const showBrowserPane = browserOpen && (canSplitBrowser || mobilePane === "browser");
+  const showAiPane = !browserOpen || canSplitBrowser || mobilePane === "ai";
 
   return (
     <Portal>
@@ -389,7 +594,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         data-thinking={sending ? "true" : "false"}
         data-clarity={clarity}
         data-resizing={isResizing ? "true" : "false"}
-        style={{ width: panelWidth }}
+        style={{ width: effectivePanelWidth }}
         role="dialog"
         aria-label="WeDoc AI & MCP Bridge"
       >
@@ -407,7 +612,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
             onPointerUp={handleResizePointerUp}
             onPointerCancel={handleResizePointerUp}
             onDoubleClick={() => {
-              const reset = clampPanelWidth(DEFAULT_PANEL_WIDTH);
+              const reset = clampPanelWidth(DEFAULT_PANEL_WIDTH, false);
               setPanelWidth(reset);
               try {
                 localStorage.setItem(WIDTH_STORAGE_KEY, String(reset));
@@ -418,762 +623,1064 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           </div>
         </Tooltip>
 
-        {/* Glass Header */}
-        <Box
-          px="md"
-          pt="sm"
-          pb="xs"
-          style={{
-            paddingLeft: 18,
-            borderBottom: isDark
-              ? "1px solid rgba(255,255,255,0.08)"
-              : "1px solid rgba(15,23,42,0.07)",
-          }}
-        >
-          <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
-            <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
-              <Box
-                style={{
-                  borderRadius: 10,
-                  padding: "2px 4px",
-                  background: isDark
-                    ? "rgba(255,255,255,0.07)"
-                    : "rgba(15,23,42,0.05)",
-                  border: isDark
-                    ? "1px solid rgba(255,255,255,0.1)"
-                    : "1px solid rgba(15,23,42,0.08)",
-                }}
-              >
-                <NeuralThinkingVisualizer
-                  active={sending}
-                  variant="badge"
-                  dark={isDark}
-                  width={32}
-                  height={24}
-                />
-              </Box>
-              <Box style={{ minWidth: 0 }}>
-                <Text size="sm" fw={700} truncate lh={1.2}>
-                  WeDoc AI & MCP
-                </Text>
-                <Text
-                  size="xs"
-                  c="dimmed"
-                  truncate
-                  lh={1.2}
-                  style={{ cursor: "pointer" }}
-                  onClick={() => setActiveTab("providers")}
-                >
-                  {sending ? "Neural engine active..." : activeProviderBadge}
-                </Text>
-              </Box>
-            </Group>
-
-            <Group gap={4} wrap="nowrap">
-              <Tooltip
-                label={
-                  clarity === "clear"
-                    ? "Switch to Frosted Glass"
-                    : "See-Through Glass (view document underneath)"
-                }
-                withArrow
-              >
-                <ActionIcon
-                  size="sm"
-                  radius="md"
-                  variant={clarity === "clear" ? "filled" : "subtle"}
-                  color={isDark ? "gray" : "dark"}
-                  onClick={toggleClarity}
-                  aria-label="Toggle glass transparency"
-                >
-                  {clarity === "clear" ? <IconEye size={15} /> : <IconEyeOff size={15} />}
-                </ActionIcon>
-              </Tooltip>
-
-              <Tooltip
-                label={`Cycle width (${panelWidth}px) or drag left edge`}
-                withArrow
-              >
-                <ActionIcon
-                  size="sm"
-                  radius="md"
-                  variant="subtle"
-                  color={isDark ? "gray" : "dark"}
-                  onClick={cyclePanelWidth}
-                  aria-label="Resize panel width"
-                >
-                  <IconArrowsHorizontal size={15} />
-                </ActionIcon>
-              </Tooltip>
-
-              <Tooltip label="Close (Esc)" withArrow>
-                <ActionIcon
-                  size="sm"
-                  radius="md"
-                  variant="subtle"
-                  color={isDark ? "gray" : "dark"}
-                  onClick={onClose}
-                  aria-label="Close AI & MCP panel"
-                >
-                  <IconX size={15} />
-                </ActionIcon>
-              </Tooltip>
-            </Group>
-          </Group>
-
-          {/* Benji Segmented Pill Switcher */}
-          <Box mt="xs">
-            <div className="wedoc-benji-segments" role="tablist">
-              <div
-                className="wedoc-benji-segment-indicator"
-                style={{ transform: `translateX(${tabIndex * 100}%)` }}
-              />
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "chat"}
-                className="wedoc-benji-segment-btn"
-                style={{
-                  color:
-                    activeTab === "chat"
-                      ? isDark
-                        ? "#ffffff"
-                        : "#0a0a0a"
-                      : isDark
-                        ? "rgba(255,255,255,0.62)"
-                        : "rgba(15,23,42,0.6)",
-                }}
-                onClick={() => setActiveTab("chat")}
-              >
-                <IconMessageCircle size={13} />
-                <span>Chat</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "providers"}
-                className="wedoc-benji-segment-btn"
-                style={{
-                  color:
-                    activeTab === "providers"
-                      ? isDark
-                        ? "#ffffff"
-                        : "#0a0a0a"
-                      : isDark
-                        ? "rgba(255,255,255,0.62)"
-                        : "rgba(15,23,42,0.6)",
-                }}
-                onClick={() => setActiveTab("providers")}
-              >
-                <IconCpu size={13} />
-                <span>Providers</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={activeTab === "mcp"}
-                className="wedoc-benji-segment-btn"
-                style={{
-                  color:
-                    activeTab === "mcp"
-                      ? isDark
-                        ? "#ffffff"
-                        : "#0a0a0a"
-                      : isDark
-                        ? "rgba(255,255,255,0.62)"
-                        : "rgba(15,23,42,0.6)",
-                }}
-                onClick={() => setActiveTab("mcp")}
-              >
-                <IconPlugConnected size={13} />
-                <span>MCP Bridge</span>
-              </button>
-            </div>
-          </Box>
-        </Box>
-
-        {/* Panel Body */}
-        {activeTab === "chat" && (
-          <Stack
-            gap="xs"
-            p="md"
-            pt="sm"
+        {/* Narrow-viewport switcher when Browser + AI are both open */}
+        {browserOpen && !canSplitBrowser && (
+          <Group
+            gap={6}
+            px="md"
+            py={6}
+            justify="center"
             style={{
-              flex: 1,
-              minHeight: 0,
-              paddingLeft: 18,
-              display: "flex",
-              flexDirection: "column",
+              borderBottom: isDark
+                ? "1px solid rgba(255,255,255,0.08)"
+                : "1px solid rgba(15,23,42,0.07)",
             }}
           >
-            {/* Quick Prompt Pills */}
-            <Group gap={6} wrap="wrap" justify="space-between" align="center">
-              <Group gap={6} wrap="wrap">
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant="default"
-                  disabled={sending}
-                  style={{
-                    background: isDark
-                      ? "rgba(255,255,255,0.06)"
-                      : "rgba(255,255,255,0.6)",
-                  }}
-                  onClick={() => handleSend("Summarize the key topics across my workspace.")}
-                >
-                  Summarize Workspace
-                </Button>
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant="default"
-                  disabled={sending}
-                  style={{
-                    background: isDark
-                      ? "rgba(255,255,255,0.06)"
-                      : "rgba(255,255,255,0.6)",
-                  }}
-                  onClick={() =>
-                    handleSend("List all open action items and tasks mentioned in my pages.")
-                  }
-                >
-                  Extract Action Items
-                </Button>
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant="default"
-                  disabled={sending}
-                  style={{
-                    background: isDark
-                      ? "rgba(255,255,255,0.06)"
-                      : "rgba(255,255,255,0.6)",
-                  }}
-                  onClick={() =>
-                    handleSend("Suggest missing documentation pages we should write next.")
-                  }
-                >
-                  Suggest Docs
-                </Button>
-              </Group>
+            <Button
+              size="compact-xs"
+              radius="xl"
+              variant={mobilePane === "ai" ? "filled" : "default"}
+              onClick={() => setMobilePane("ai")}
+            >
+              AI & MCP
+            </Button>
+            <Button
+              size="compact-xs"
+              radius="xl"
+              variant={mobilePane === "browser" ? "filled" : "default"}
+              leftSection={<IconGlobe size={12} />}
+              onClick={() => setMobilePane("browser")}
+            >
+              Live Research Browser
+            </Button>
+          </Group>
+        )}
 
-              {messages.length > 1 && (
-                <Tooltip label="Clear chat" withArrow>
-                  <ActionIcon
-                    size="xs"
-                    radius="md"
-                    variant="subtle"
-                    color="gray"
-                    onClick={handleClearChat}
-                    aria-label="Clear conversation"
-                  >
-                    <IconTrash size={13} />
-                  </ActionIcon>
-                </Tooltip>
-              )}
-            </Group>
-
-            {/* Message Stream */}
-            <Stack
-              gap="xs"
+        {/* Responsive Split Shell: Left = Live Research Browser (when open), Right = AI & MCP */}
+        <Box
+          style={{
+            flex: "1 1 0%",
+            minHeight: 0,
+            display: "flex",
+            flexDirection: "row",
+            overflow: "hidden",
+          }}
+        >
+          {showBrowserPane && (
+            <Box
               style={{
-                flex: 1,
+                flex: "1 1 0%",
+                minWidth: 0,
                 minHeight: 0,
-                overflowY: "auto",
-                paddingRight: 4,
+                display: "flex",
+                flexDirection: "column",
+                paddingLeft: 8,
               }}
             >
-              {messages.map((m, i) => {
-                const isUser = m.role === "user";
-                const isError = m.role === "error";
-                return (
-                  <Box
-                    key={i}
-                    className={isUser ? undefined : "wedoc-glass-card"}
-                    p="sm"
-                    style={{
-                      alignSelf: isUser ? "flex-end" : "stretch",
-                      maxWidth: isUser ? "86%" : "100%",
-                      borderRadius: isUser ? "16px 16px 4px 16px" : "14px",
-                      background: isUser
-                        ? isDark
-                          ? "#ffffff"
-                          : "#0a0a0a"
-                        : isError
-                          ? isDark
-                            ? "rgba(239, 68, 68, 0.14)"
-                            : "rgba(239, 68, 68, 0.08)"
-                          : undefined,
-                      border: isError
-                        ? "1px solid rgba(239, 68, 68, 0.35)"
-                        : undefined,
-                      color: isUser ? (isDark ? "#0a0a0a" : "#ffffff") : undefined,
-                      animation: "wedocMsgPop 0.2s var(--wedoc-ease-spring)",
-                    }}
-                  >
-                    <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
-                      <Text
-                        size="sm"
-                        style={{
-                          whiteSpace: "pre-wrap",
-                          wordBreak: "break-word",
-                          lineHeight: 1.5,
-                          flex: 1,
-                        }}
-                        c={isError ? "red" : undefined}
-                      >
-                        {m.content}
-                      </Text>
+              <WedocAiBrowserPanel
+                state={browserState}
+                onNavigate={(url, title) =>
+                  setBrowserState((prev) => ({
+                    ...prev,
+                    url,
+                    title: title || prev.title,
+                  }))
+                }
+                onAskAiAboutPage={(info) => {
+                  setAttachedBrowserContext(info);
+                  setActiveTab("chat");
+                  setMobilePane("ai");
+                  setPrompt(`Summarize and save key takeaways from "${info.title}"`);
+                }}
+                onSavedPage={(navPath) => {
+                  queryClient.invalidateQueries();
+                  navigate(navPath);
+                }}
+                onClose={() => {
+                  setBrowserOpen(false);
+                  setMobilePane("ai");
+                }}
+              />
+            </Box>
+          )}
 
-                      {!isUser && !isError && i > 0 && (
-                        <Tooltip label={copiedMsgIdx === i ? "Copied" : "Copy"} withArrow>
-                          <ActionIcon
-                            size="xs"
-                            radius="sm"
-                            variant="subtle"
-                            color="gray"
-                            onClick={() => copyMessage(m.content, i)}
-                            aria-label="Copy response"
-                          >
-                            {copiedMsgIdx === i ? (
-                              <IconCheck size={12} />
-                            ) : (
-                              <IconCopy size={12} />
-                            )}
-                          </ActionIcon>
-                        </Tooltip>
-                      )}
-                    </Group>
-
-                    {m.sources && m.sources.length > 0 && (
-                      <Group gap={6} mt="xs" wrap="wrap">
-                        {m.sources.map((src) => (
-                          <Button
-                            key={src.id}
-                            size="compact-xs"
-                            radius="xl"
-                            variant="default"
-                            onClick={() => {
-                              navigate(`/s/${src.spaceSlug}/p/${src.slugId}`);
-                            }}
-                          >
-                            {src.title}
-                          </Button>
-                        ))}
-                      </Group>
-                    )}
-                  </Box>
-                );
-              })}
-
-              {/* Compact Multi-Color Living Neural Synapse Thinking Visualizer */}
-              {sending && (
-                <Box className="wedoc-neural-thinking-card">
-                  <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
-                    <Group gap="sm" align="center" wrap="nowrap" style={{ minWidth: 0 }}>
+          {showAiPane && (
+            <Box
+              style={{
+                width: canSplitBrowser ? aiColumnWidth : "100%",
+                flexShrink: 0,
+                minWidth: 0,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                overflow: "hidden",
+              }}
+            >
+              {/* Glass Header */}
+              <Box
+                px="md"
+                pt="sm"
+                pb="xs"
+                style={{
+                  flexShrink: 0,
+                  paddingLeft: canSplitBrowser ? 14 : 18,
+                  borderBottom: isDark
+                    ? "1px solid rgba(255,255,255,0.08)"
+                    : "1px solid rgba(15,23,42,0.07)",
+                }}
+              >
+                <Group justify="space-between" align="center" wrap="nowrap" gap="xs">
+                  <Group gap={8} wrap="nowrap" style={{ minWidth: 0 }}>
+                    <Box
+                      style={{
+                        borderRadius: 10,
+                        padding: "2px 4px",
+                        background: isDark
+                          ? "rgba(255,255,255,0.07)"
+                          : "rgba(15,23,42,0.05)",
+                        border: isDark
+                          ? "1px solid rgba(255,255,255,0.1)"
+                          : "1px solid rgba(15,23,42,0.08)",
+                      }}
+                    >
                       <NeuralThinkingVisualizer
-                        active={true}
-                        variant="thinking"
+                        active={sending}
+                        variant="badge"
                         dark={isDark}
-                        width={108}
-                        height={44}
+                        width={32}
+                        height={24}
                       />
-                      <Box style={{ minWidth: 0 }}>
-                        <Group gap={6} align="center" wrap="nowrap">
-                          <Text size="xs" fw={700}>
-                            Thinking
-                          </Text>
-                          <Badge
-                            size="xs"
-                            radius="xl"
-                            variant="light"
-                            color={isDark ? "gray" : "dark"}
-                          >
-                            {thinkingElapsed.toFixed(1)}s
-                          </Badge>
-                        </Group>
-                        <Text size="xs" c="dimmed" truncate mt={2}>
-                          {THINKING_PHASES[thinkingPhaseIdx]}
-                        </Text>
-                      </Box>
-                    </Group>
+                    </Box>
+                    <Box style={{ minWidth: 0 }}>
+                      <Text size="sm" fw={700} truncate lh={1.2}>
+                        WeDoc AI & MCP
+                      </Text>
+                      <Text
+                        size="xs"
+                        c="dimmed"
+                        truncate
+                        lh={1.2}
+                        style={{ cursor: "pointer" }}
+                        onClick={() => setActiveTab("providers")}
+                      >
+                        {sending ? liveStatusText || "Neural engine active..." : activeProviderBadge}
+                      </Text>
+                    </Box>
+                  </Group>
 
-                    <Tooltip label="Stop generation" withArrow>
+                  <Group gap={4} wrap="nowrap">
+                    <Tooltip
+                      label={browserOpen ? "Hide Research Browser" : "Open Live Research Browser"}
+                      withArrow
+                    >
                       <ActionIcon
                         size="sm"
-                        radius="xl"
-                        variant="default"
-                        onClick={handleStop}
-                        aria-label="Stop generation"
+                        radius="md"
+                        variant={browserOpen ? "filled" : "subtle"}
+                        color={isDark ? "gray" : "dark"}
+                        onClick={() => {
+                          setBrowserOpen((prev) => !prev);
+                          if (!browserOpen) setMobilePane("browser");
+                        }}
+                        aria-label="Toggle live research browser"
                       >
-                        <IconPlayerStop size={13} />
+                        <IconGlobe size={15} />
+                      </ActionIcon>
+                    </Tooltip>
+
+                    <Tooltip
+                      label={
+                        clarity === "clear"
+                          ? "Solid Frosted Glass (Default)"
+                          : "Peek Behind Glass"
+                      }
+                      withArrow
+                    >
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant={clarity === "clear" ? "filled" : "subtle"}
+                        color={isDark ? "gray" : "dark"}
+                        onClick={toggleClarity}
+                        aria-label="Toggle glass transparency"
+                      >
+                        {clarity === "clear" ? <IconEye size={15} /> : <IconEyeOff size={15} />}
+                      </ActionIcon>
+                    </Tooltip>
+
+                    <Tooltip
+                      label={`Cycle width (${panelWidth}px) or drag left edge`}
+                      withArrow
+                    >
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant="subtle"
+                        color={isDark ? "gray" : "dark"}
+                        onClick={cyclePanelWidth}
+                        aria-label="Resize panel width"
+                      >
+                        <IconArrowsHorizontal size={15} />
+                      </ActionIcon>
+                    </Tooltip>
+
+                    <Tooltip label="Close (Esc)" withArrow>
+                      <ActionIcon
+                        size="sm"
+                        radius="md"
+                        variant="subtle"
+                        color={isDark ? "gray" : "dark"}
+                        onClick={onClose}
+                        aria-label="Close AI & MCP panel"
+                      >
+                        <IconX size={15} />
                       </ActionIcon>
                     </Tooltip>
                   </Group>
-                </Box>
-              )}
-
-              <div ref={messagesEndRef} />
-            </Stack>
-
-            {/* Frosted Glass Composer Capsule */}
-            <Box className="wedoc-glass-composer">
-              <Textarea
-                variant="unstyled"
-                autosize
-                minRows={2}
-                maxRows={5}
-                placeholder="Ask WeDoc AI anything about your notes..."
-                value={prompt}
-                onChange={(e) => setPrompt(e.currentTarget.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.shiftKey) {
-                    e.preventDefault();
-                    handleSend();
-                  }
-                }}
-                styles={{
-                  input: {
-                    fontSize: 13.5,
-                    lineHeight: 1.45,
-                    padding: "2px 4px",
-                  },
-                }}
-              />
-              <Group justify="space-between" align="center" mt={6} gap="xs">
-                <Button
-                  size="compact-xs"
-                  radius="xl"
-                  variant={useRag ? "filled" : "default"}
-                  leftSection={<IconSparkles size={12} />}
-                  onClick={() => setUseRag((prev) => !prev)}
-                >
-                  {useRag ? "Workspace RAG: On" : "Workspace RAG: Off"}
-                </Button>
-
-                <Group gap={6}>
-                  {sending ? (
-                    <Button
-                      size="compact-sm"
-                      radius="xl"
-                      variant="default"
-                      leftSection={<IconPlayerStop size={13} />}
-                      onClick={handleStop}
-                    >
-                      Stop
-                    </Button>
-                  ) : (
-                    <Button
-                      size="compact-sm"
-                      radius="xl"
-                      variant="filled"
-                      disabled={!prompt.trim()}
-                      rightSection={<IconArrowUp size={13} />}
-                      onClick={() => handleSend()}
-                    >
-                      Send
-                    </Button>
-                  )}
                 </Group>
-              </Group>
-            </Box>
-          </Stack>
-        )}
 
-        {activeTab === "providers" && (
-          <Box
-            p="md"
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: "auto",
-              paddingLeft: 18,
-            }}
-          >
-            <form onSubmit={handleSave}>
-              <Stack gap="sm">
-                <Box className="wedoc-glass-card" p="sm">
-                  <Group justify="space-between" align="center" mb={6}>
-                    <Text size="xs" fw={700} tt="uppercase" c="dimmed">
-                      Free Open-Source AI Engine
-                    </Text>
-                    <Badge size="xs" radius="xl" variant="default">
-                      100% Local or BYOK
-                    </Badge>
-                  </Group>
-                  <Select
-                    label="Active AI Provider"
-                    value={cfg.provider}
-                    onChange={(v) =>
-                      setCfg({ ...cfg, provider: (v as WedocAiConfig["provider"]) || "ollama" })
-                    }
-                    data={[
-                      { value: "ollama", label: "Ollama (Free Local Offline)" },
-                      { value: "gemini", label: "Google Gemini API (BYOK)" },
-                      { value: "anthropic", label: "Anthropic Claude API (BYOK)" },
-                      { value: "openai", label: "OpenAI / LM Studio / Compatible" },
-                    ]}
-                  />
+                {/* Benji Segmented Pill Switcher */}
+                <Box mt="xs">
+                  <div className="wedoc-benji-segments" role="tablist">
+                    <div
+                      className="wedoc-benji-segment-indicator"
+                      style={{ transform: `translateX(${tabIndex * 100}%)` }}
+                    />
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "chat"}
+                      className="wedoc-benji-segment-btn"
+                      style={{
+                        color:
+                          activeTab === "chat"
+                            ? isDark
+                              ? "#ffffff"
+                              : "#0a0a0a"
+                            : isDark
+                              ? "rgba(255,255,255,0.62)"
+                              : "rgba(15,23,42,0.6)",
+                      }}
+                      onClick={() => setActiveTab("chat")}
+                    >
+                      <IconMessageCircle size={13} />
+                      <span>Chat</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "providers"}
+                      className="wedoc-benji-segment-btn"
+                      style={{
+                        color:
+                          activeTab === "providers"
+                            ? isDark
+                              ? "#ffffff"
+                              : "#0a0a0a"
+                            : isDark
+                              ? "rgba(255,255,255,0.62)"
+                              : "rgba(15,23,42,0.6)",
+                      }}
+                      onClick={() => setActiveTab("providers")}
+                    >
+                      <IconCpu size={13} />
+                      <span>Providers</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={activeTab === "mcp"}
+                      className="wedoc-benji-segment-btn"
+                      style={{
+                        color:
+                          activeTab === "mcp"
+                            ? isDark
+                              ? "#ffffff"
+                              : "#0a0a0a"
+                            : isDark
+                              ? "rgba(255,255,255,0.62)"
+                              : "rgba(15,23,42,0.6)",
+                      }}
+                      onClick={() => setActiveTab("mcp")}
+                    >
+                      <IconPlugConnected size={13} />
+                      <span>MCP Bridge</span>
+                    </button>
+                  </div>
                 </Box>
+              </Box>
 
-                <Box className="wedoc-glass-card" p="sm">
-                  {cfg.provider === "ollama" && (
-                    <Stack gap="xs">
-                      <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
-                        <TextInput
-                          label="Ollama Server URL"
-                          value={cfg.ollamaUrl}
-                          onChange={(e) =>
-                            setCfg({ ...cfg, ollamaUrl: e.currentTarget.value })
-                          }
-                        />
-                        <TextInput
-                          label="Model Name"
-                          value={cfg.ollamaModel}
-                          onChange={(e) =>
-                            setCfg({ ...cfg, ollamaModel: e.currentTarget.value })
-                          }
-                        />
-                      </SimpleGrid>
-                      <Group justify="space-between" align="center">
-                        <Button
+              {/* CHAT TAB */}
+              {activeTab === "chat" && (
+                <Box
+                  style={{
+                    flex: "1 1 0%",
+                    minHeight: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                    position: "relative",
+                    padding: "10px 14px 12px",
+                    paddingLeft: canSplitBrowser ? 14 : 18,
+                    gap: 8,
+                  }}
+                >
+                  {/* Quick Superpower Prompt Pills */}
+                  <Group gap={6} wrap="wrap" justify="space-between" align="center" style={{ flexShrink: 0 }}>
+                    <Group gap={6} wrap="wrap">
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant="default"
+                        disabled={sending}
+                        onClick={() =>
+                          handleSend(
+                            "Research the latest developments on this topic using the live browser and save a clean study guide page.",
+                          )
+                        }
+                      >
+                        Web Research & Save
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant="default"
+                        disabled={sending}
+                        onClick={() =>
+                          handleSend(
+                            "Inspect my active page and polish its structure, headings, and clarity directly.",
+                          )
+                        }
+                      >
+                        Polish Current Page
+                      </Button>
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant="default"
+                        disabled={sending}
+                        onClick={() =>
+                          handleSend("Summarize key topics and extract all open action items across my workspace.")
+                        }
+                      >
+                        Summarize Workspace
+                      </Button>
+                    </Group>
+
+                    {messages.length > 1 && (
+                      <Tooltip label="Clear chat" withArrow>
+                        <ActionIcon
                           size="xs"
                           radius="md"
-                          variant="default"
-                          leftSection={<IconRefresh size={13} />}
-                          onClick={handleDetectOllama}
+                          variant="subtle"
+                          color="gray"
+                          onClick={handleClearChat}
+                          aria-label="Clear conversation"
                         >
-                          Detect Local Models
-                        </Button>
-                        {ollamaInfo && (
-                          <Text size="xs" c="dimmed" style={{ flex: 1, textAlign: "right" }}>
-                            {ollamaInfo}
-                          </Text>
-                        )}
-                      </Group>
-                    </Stack>
-                  )}
-
-                  {cfg.provider === "gemini" && (
-                    <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
-                      <TextInput
-                        label="Gemini API Key"
-                        type="password"
-                        value={cfg.geminiApiKey}
-                        onChange={(e) =>
-                          setCfg({ ...cfg, geminiApiKey: e.currentTarget.value })
-                        }
-                      />
-                      <TextInput
-                        label="Gemini Model"
-                        value={cfg.geminiModel}
-                        onChange={(e) =>
-                          setCfg({ ...cfg, geminiModel: e.currentTarget.value })
-                        }
-                      />
-                    </SimpleGrid>
-                  )}
-
-                  {cfg.provider === "anthropic" && (
-                    <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
-                      <TextInput
-                        label="Anthropic API Key"
-                        type="password"
-                        value={cfg.anthropicApiKey}
-                        onChange={(e) =>
-                          setCfg({ ...cfg, anthropicApiKey: e.currentTarget.value })
-                        }
-                      />
-                      <TextInput
-                        label="Claude Model"
-                        value={cfg.anthropicModel}
-                        onChange={(e) =>
-                          setCfg({ ...cfg, anthropicModel: e.currentTarget.value })
-                        }
-                      />
-                    </SimpleGrid>
-                  )}
-
-                  {cfg.provider === "openai" && (
-                    <Stack gap="xs">
-                      <TextInput
-                        label="Base URL"
-                        value={cfg.openaiBaseUrl}
-                        onChange={(e) =>
-                          setCfg({ ...cfg, openaiBaseUrl: e.currentTarget.value })
-                        }
-                      />
-                      <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
-                        <TextInput
-                          label="API Key"
-                          type="password"
-                          value={cfg.openaiApiKey}
-                          onChange={(e) =>
-                            setCfg({ ...cfg, openaiApiKey: e.currentTarget.value })
-                          }
-                        />
-                        <TextInput
-                          label="Model"
-                          value={cfg.openaiModel}
-                          onChange={(e) =>
-                            setCfg({ ...cfg, openaiModel: e.currentTarget.value })
-                          }
-                        />
-                      </SimpleGrid>
-                    </Stack>
-                  )}
-                </Box>
-
-                <Button type="submit" radius="md" fullWidth>
-                  Save Provider Settings
-                </Button>
-                {saveNotice && (
-                  <Text size="xs" c="dimmed" ta="center">
-                    {saveNotice}
-                  </Text>
-                )}
-              </Stack>
-            </form>
-          </Box>
-        )}
-
-        {activeTab === "mcp" && (
-          <Box
-            p="md"
-            style={{
-              flex: 1,
-              minHeight: 0,
-              overflowY: "auto",
-              paddingLeft: 18,
-            }}
-          >
-            <Stack gap="sm">
-              <Box className="wedoc-glass-card" p="sm">
-                <Group justify="space-between" align="center" wrap="nowrap">
-                  <Group gap="xs" wrap="nowrap">
-                    <NeuralThinkingVisualizer
-                      active={true}
-                      variant="badge"
-                      dark={isDark}
-                      width={30}
-                      height={22}
-                    />
-                    <Box>
-                      <Text size="sm" fw={700} lh={1.2}>
-                        WeDoc.app · MCP Server
-                      </Text>
-                      <Text size="xs" c="dimmed">
-                        Local STDIO bridge · Free & Open Source
-                      </Text>
-                    </Box>
+                          <IconTrash size={13} />
+                        </ActionIcon>
+                      </Tooltip>
+                    )}
                   </Group>
-                  <Badge size="sm" radius="xl" variant="default">
-                    wedoc · v2.6.3
-                  </Badge>
-                </Group>
 
-                <SimpleGrid cols={isWide ? 2 : 1} spacing={6} mt="sm">
-                  {MCP_TOOLS_LIST.map((tool) => (
+                  {/* Native High-Reliability Scrollable Chat Stream */}
+                  <div
+                    ref={chatScrollRef}
+                    className="wedoc-glass-scroll"
+                    onScroll={handleChatScroll}
+                    style={{
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: 8,
+                      paddingRight: 4,
+                      paddingBottom: 8,
+                    }}
+                  >
+                    {messages.map((m, i) => {
+                      const isUser = m.role === "user";
+                      const isError = m.role === "error";
+                      return (
+                        <Box
+                          key={i}
+                          className={isUser ? undefined : "wedoc-glass-card"}
+                          p="sm"
+                          style={{
+                            flexShrink: 0,
+                            alignSelf: isUser ? "flex-end" : "stretch",
+                            maxWidth: isUser ? "86%" : "100%",
+                            borderRadius: isUser ? "16px 16px 4px 16px" : "14px",
+                            background: isUser
+                              ? isDark
+                                ? "#ffffff"
+                                : "#0a0a0a"
+                              : isError
+                                ? isDark
+                                  ? "rgba(239, 68, 68, 0.16)"
+                                  : "rgba(239, 68, 68, 0.08)"
+                                : undefined,
+                            border: isError
+                              ? "1px solid rgba(239, 68, 68, 0.35)"
+                              : undefined,
+                            color: isUser ? (isDark ? "#0a0a0a" : "#ffffff") : undefined,
+                            animation: "wedocMsgPop 0.2s var(--wedoc-ease-spring)",
+                          }}
+                        >
+                          {/* Executed Superpower Action Pills */}
+                          {m.actions && m.actions.length > 0 && (
+                            <Stack gap={5} mb="xs">
+                              {m.actions.map((act) => (
+                                <Group
+                                  key={act.id}
+                                  className="wedoc-action-pill"
+                                  justify="space-between"
+                                  align="center"
+                                  wrap="nowrap"
+                                  gap={6}
+                                >
+                                  <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                                    <IconBolt size={12} />
+                                    <Text size="xs" fw={600} truncate>
+                                      {act.summary}
+                                    </Text>
+                                  </Group>
+                                  {act.navigateTo && (
+                                    <Button
+                                      size="compact-xs"
+                                      radius="xl"
+                                      variant="default"
+                                      rightSection={<IconExternalLink size={10} />}
+                                      onClick={() => navigate(act.navigateTo!)}
+                                    >
+                                      Open
+                                    </Button>
+                                  )}
+                                </Group>
+                              ))}
+                            </Stack>
+                          )}
+
+                          <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
+                            <Text
+                              size="sm"
+                              style={{
+                                whiteSpace: "pre-wrap",
+                                wordBreak: "break-word",
+                                lineHeight: 1.55,
+                                flex: 1,
+                              }}
+                              c={isError ? "red" : undefined}
+                            >
+                              {m.content}
+                            </Text>
+
+                            {!isUser && !isError && i > 0 && (
+                              <Tooltip label={copiedMsgIdx === i ? "Copied" : "Copy"} withArrow>
+                                <ActionIcon
+                                  size="xs"
+                                  radius="sm"
+                                  variant="subtle"
+                                  color="gray"
+                                  onClick={() => copyMessage(m.content, i)}
+                                  aria-label="Copy response"
+                                >
+                                  {copiedMsgIdx === i ? (
+                                    <IconCheck size={12} />
+                                  ) : (
+                                    <IconCopy size={12} />
+                                  )}
+                                </ActionIcon>
+                              </Tooltip>
+                            )}
+                          </Group>
+
+                          {m.visitedUrls && m.visitedUrls.length > 0 && (
+                            <Group gap={5} mt="xs" wrap="wrap">
+                              {m.visitedUrls.map((v) => (
+                                <Button
+                                  key={v.url}
+                                  size="compact-xs"
+                                  radius="xl"
+                                  variant="default"
+                                  leftSection={<IconGlobe size={11} />}
+                                  onClick={() => {
+                                    setBrowserOpen(true);
+                                    setMobilePane("browser");
+                                    setBrowserState((prev) => ({
+                                      ...prev,
+                                      url: v.url,
+                                      title: v.title,
+                                    }));
+                                  }}
+                                >
+                                  <Text size="xs" truncate maw={170}>
+                                    {v.title || v.url}
+                                  </Text>
+                                </Button>
+                              ))}
+                            </Group>
+                          )}
+
+                          {m.sources && m.sources.length > 0 && (
+                            <Group gap={6} mt="xs" wrap="wrap">
+                              {m.sources.map((src) => (
+                                <Button
+                                  key={src.id}
+                                  size="compact-xs"
+                                  radius="xl"
+                                  variant="default"
+                                  onClick={() => navigate(`/s/${src.spaceSlug}/p/${src.slugId}`)}
+                                >
+                                  {src.title}
+                                </Button>
+                              ))}
+                            </Group>
+                          )}
+                        </Box>
+                      );
+                    })}
+
+                    {/* Live Running Tool Pills during Streaming */}
+                    {sending && liveActions.length > 0 && (
+                      <Stack gap={5} style={{ flexShrink: 0 }}>
+                        {liveActions.map((act) => (
+                          <Group
+                            key={act.id}
+                            className="wedoc-action-pill"
+                            justify="space-between"
+                            align="center"
+                            wrap="nowrap"
+                            gap={6}
+                          >
+                            <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                              {act.status === "running" ? (
+                                <Loader size={11} />
+                              ) : (
+                                <IconCheck size={12} />
+                              )}
+                              <Text size="xs" fw={600} truncate>
+                                {act.summary}
+                              </Text>
+                            </Group>
+                            {act.navigateTo && (
+                              <Button
+                                size="compact-xs"
+                                radius="xl"
+                                variant="default"
+                                onClick={() => navigate(act.navigateTo!)}
+                              >
+                                Open
+                              </Button>
+                            )}
+                          </Group>
+                        ))}
+                      </Stack>
+                    )}
+
+                    {/* Compact Multi-Color Living Neural Synapse Thinking Visualizer */}
+                    {sending && (
+                      <Box className="wedoc-neural-thinking-card" style={{ flexShrink: 0 }}>
+                        <Group justify="space-between" align="center" wrap="nowrap" gap="sm">
+                          <Group gap="sm" align="center" wrap="nowrap" style={{ minWidth: 0 }}>
+                            <NeuralThinkingVisualizer
+                              active={true}
+                              variant="thinking"
+                              dark={isDark}
+                              width={108}
+                              height={44}
+                            />
+                            <Box style={{ minWidth: 0 }}>
+                              <Group gap={6} align="center" wrap="nowrap">
+                                <Text size="xs" fw={700}>
+                                  Thinking
+                                </Text>
+                                <Badge
+                                  size="xs"
+                                  radius="xl"
+                                  variant="light"
+                                  color={isDark ? "gray" : "dark"}
+                                >
+                                  {thinkingElapsed.toFixed(1)}s
+                                </Badge>
+                              </Group>
+                              <Text size="xs" c="dimmed" truncate mt={2}>
+                                {liveStatusText || THINKING_PHASES[thinkingPhaseIdx]}
+                              </Text>
+                            </Box>
+                          </Group>
+
+                          <Tooltip label="Stop generation" withArrow>
+                            <ActionIcon
+                              size="sm"
+                              radius="xl"
+                              variant="default"
+                              onClick={handleStop}
+                              aria-label="Stop generation"
+                            >
+                              <IconPlayerStop size={13} />
+                            </ActionIcon>
+                          </Tooltip>
+                        </Group>
+                      </Box>
+                    )}
+                  </div>
+
+                  {/* Floating Jump-to-Latest Pill when scrolled up */}
+                  {showScrollToBottom && (
                     <Box
-                      key={tool.name}
-                      px={8}
-                      py={6}
                       style={{
-                        borderRadius: 9,
-                        background: isDark
-                          ? "rgba(255,255,255,0.04)"
-                          : "rgba(15,23,42,0.04)",
-                        border: isDark
-                          ? "1px solid rgba(255,255,255,0.06)"
-                          : "1px solid rgba(15,23,42,0.06)",
+                        position: "absolute",
+                        left: "50%",
+                        bottom: 128,
+                        transform: "translateX(-50%)",
+                        zIndex: 12,
                       }}
                     >
-                      <Code
-                        fz={11}
-                        style={{
-                          background: "transparent",
-                          padding: 0,
-                          fontWeight: 700,
-                        }}
+                      <Button
+                        size="compact-xs"
+                        radius="xl"
+                        variant="filled"
+                        leftSection={<IconArrowDown size={12} />}
+                        onClick={() => scrollChatToBottom(true)}
+                        style={{ boxShadow: "0 6px 18px rgba(0,0,0,0.28)" }}
                       >
-                        {tool.name}
-                      </Code>
-                      <Text size="xs" c="dimmed" lh={1.3} mt={2}>
-                        {tool.desc}
-                      </Text>
+                        Jump to latest
+                      </Button>
                     </Box>
-                  ))}
-                </SimpleGrid>
-              </Box>
+                  )}
 
-              <Box className="wedoc-glass-card" p="sm">
-                <Group justify="space-between" align="center" mb={6}>
-                  <Text size="xs" fw={700}>
-                    Claude Code CLI
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    radius="md"
-                    variant="default"
-                    leftSection={<IconCopy size={12} />}
-                    onClick={() => copyText(mcpCommand, "Copied Claude Code command")}
-                  >
-                    Copy
-                  </Button>
-                </Group>
-                <Code block style={{ overflowX: "auto" }}>
-                  {mcpCommand}
-                </Code>
-              </Box>
+                  {/* Attached Browser Page Chip */}
+                  {attachedBrowserContext && (
+                    <Group
+                      className="wedoc-action-pill"
+                      justify="space-between"
+                      align="center"
+                      wrap="nowrap"
+                      style={{ flexShrink: 0 }}
+                    >
+                      <Group gap={6} wrap="nowrap" style={{ minWidth: 0 }}>
+                        <IconGlobe size={12} />
+                        <Text size="xs" truncate>
+                          Attached browser page: {attachedBrowserContext.title}
+                        </Text>
+                      </Group>
+                      <ActionIcon
+                        size="xs"
+                        variant="subtle"
+                        color="gray"
+                        onClick={() => setAttachedBrowserContext(null)}
+                      >
+                        <IconX size={11} />
+                      </ActionIcon>
+                    </Group>
+                  )}
 
-              <Box className="wedoc-glass-card" p="sm">
-                <Group justify="space-between" align="center" mb={6}>
-                  <Text size="xs" fw={700}>
-                    Gemini CLI
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    radius="md"
-                    variant="default"
-                    leftSection={<IconCopy size={12} />}
-                    onClick={() => copyText(geminiCommand, "Copied Gemini CLI command")}
-                  >
-                    Copy
-                  </Button>
-                </Group>
-                <Code block style={{ overflowX: "auto" }}>
-                  {geminiCommand}
-                </Code>
-              </Box>
+                  {/* Frosted Glass Composer Capsule */}
+                  <Box className="wedoc-glass-composer" style={{ flexShrink: 0 }}>
+                    <Textarea
+                      variant="unstyled"
+                      autosize
+                      minRows={2}
+                      maxRows={5}
+                      placeholder="Ask WeDoc AI to research, create spaces, edit pages, or create workspaces..."
+                      value={prompt}
+                      onChange={(e) => setPrompt(e.currentTarget.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" && !e.shiftKey) {
+                          e.preventDefault();
+                          handleSend();
+                        }
+                      }}
+                      styles={{
+                        input: {
+                          fontSize: 13.5,
+                          lineHeight: 1.45,
+                          padding: "2px 4px",
+                        },
+                      }}
+                    />
+                    <Group justify="space-between" align="center" mt={6} gap={6} wrap="wrap">
+                      <Group gap={5} wrap="wrap">
+                        <Button
+                          size="compact-xs"
+                          radius="xl"
+                          variant={useRag ? "filled" : "default"}
+                          leftSection={<IconSparkles size={11} />}
+                          onClick={() => setUseRag((prev) => !prev)}
+                        >
+                          {useRag ? "RAG: On" : "RAG: Off"}
+                        </Button>
+                        <Button
+                          size="compact-xs"
+                          radius="xl"
+                          variant={allowBrowser ? "filled" : "default"}
+                          leftSection={<IconGlobe size={11} />}
+                          onClick={() => setAllowBrowser((prev) => !prev)}
+                        >
+                          {allowBrowser ? "Browser: On" : "Browser: Off"}
+                        </Button>
+                        <Tooltip label="Manage & import AI Skills in Settings" withArrow>
+                          <Button
+                            size="compact-xs"
+                            radius="xl"
+                            variant="default"
+                            leftSection={<IconWand size={11} />}
+                            onClick={() => {
+                              navigate("/settings/ai");
+                            }}
+                          >
+                            Skills ({activeSkillsCount})
+                          </Button>
+                        </Tooltip>
+                      </Group>
 
-              <Box className="wedoc-glass-card" p="sm">
-                <Group justify="space-between" align="center" mb={6}>
-                  <Text size="xs" fw={700}>
-                    Antigravity / Cursor / Claude Desktop JSON
-                  </Text>
-                  <Button
-                    size="compact-xs"
-                    radius="md"
-                    variant="default"
-                    leftSection={<IconCopy size={12} />}
-                    onClick={() => copyText(mcpJson, "Copied MCP JSON config")}
-                  >
-                    Copy JSON
-                  </Button>
-                </Group>
-                <Code block style={{ overflowX: "auto" }}>
-                  {mcpJson}
-                </Code>
-              </Box>
-
-              {copiedLabel && (
-                <Text size="xs" c="dimmed" ta="center">
-                  {copiedLabel}
-                </Text>
+                      <Group gap={6}>
+                        {sending ? (
+                          <Button
+                            size="compact-sm"
+                            radius="xl"
+                            variant="default"
+                            leftSection={<IconPlayerStop size={13} />}
+                            onClick={handleStop}
+                          >
+                            Stop
+                          </Button>
+                        ) : (
+                          <Button
+                            size="compact-sm"
+                            radius="xl"
+                            variant="filled"
+                            disabled={!prompt.trim()}
+                            rightSection={<IconArrowUp size={13} />}
+                            onClick={() => handleSend()}
+                          >
+                            Send
+                          </Button>
+                        )}
+                      </Group>
+                    </Group>
+                  </Box>
+                </Box>
               )}
-            </Stack>
-          </Box>
-        )}
+
+              {/* PROVIDERS TAB */}
+              {activeTab === "providers" && (
+                <div
+                  className="wedoc-glass-scroll"
+                  style={{
+                    padding: "14px 16px",
+                    paddingLeft: canSplitBrowser ? 14 : 18,
+                  }}
+                >
+                  <form onSubmit={handleSave}>
+                    <Stack gap="sm">
+                      <Box className="wedoc-glass-card" p="sm">
+                        <Group justify="space-between" align="center" mb={6}>
+                          <Text size="xs" fw={700} tt="uppercase" c="dimmed">
+                            Free Open-Source AI Engine
+                          </Text>
+                          <Badge size="xs" radius="xl" variant="default">
+                            100% Local or BYOK
+                          </Badge>
+                        </Group>
+                        <Select
+                          label="Active AI Provider"
+                          value={cfg.provider}
+                          onChange={(v) =>
+                            setCfg({
+                              ...cfg,
+                              provider: (v as WedocAiConfig["provider"]) || "ollama",
+                            })
+                          }
+                          data={[
+                            { value: "ollama", label: "Ollama (Free Local Offline)" },
+                            { value: "gemini", label: "Google Gemini API (BYOK)" },
+                            { value: "anthropic", label: "Anthropic Claude API (BYOK)" },
+                            { value: "openai", label: "OpenAI / LM Studio / Compatible" },
+                          ]}
+                        />
+                      </Box>
+
+                      <Box className="wedoc-glass-card" p="sm">
+                        {cfg.provider === "ollama" && (
+                          <Stack gap="xs">
+                            <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
+                              <TextInput
+                                label="Ollama Server URL"
+                                value={cfg.ollamaUrl}
+                                onChange={(e) =>
+                                  setCfg({ ...cfg, ollamaUrl: e.currentTarget.value })
+                                }
+                              />
+                              <TextInput
+                                label="Model Name"
+                                value={cfg.ollamaModel}
+                                onChange={(e) =>
+                                  setCfg({ ...cfg, ollamaModel: e.currentTarget.value })
+                                }
+                              />
+                            </SimpleGrid>
+                            <Group justify="space-between" align="center">
+                              <Button
+                                size="xs"
+                                radius="md"
+                                variant="default"
+                                leftSection={<IconRefresh size={13} />}
+                                onClick={handleDetectOllama}
+                              >
+                                Detect Local Models
+                              </Button>
+                              {ollamaInfo && (
+                                <Text size="xs" c="dimmed" style={{ flex: 1, textAlign: "right" }}>
+                                  {ollamaInfo}
+                                </Text>
+                              )}
+                            </Group>
+                          </Stack>
+                        )}
+
+                        {cfg.provider === "gemini" && (
+                          <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
+                            <TextInput
+                              label="Gemini API Key"
+                              type="password"
+                              value={cfg.geminiApiKey}
+                              onChange={(e) =>
+                                setCfg({ ...cfg, geminiApiKey: e.currentTarget.value })
+                              }
+                            />
+                            <TextInput
+                              label="Gemini Model"
+                              value={cfg.geminiModel}
+                              onChange={(e) =>
+                                setCfg({ ...cfg, geminiModel: e.currentTarget.value })
+                              }
+                            />
+                          </SimpleGrid>
+                        )}
+
+                        {cfg.provider === "anthropic" && (
+                          <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
+                            <TextInput
+                              label="Anthropic API Key"
+                              type="password"
+                              value={cfg.anthropicApiKey}
+                              onChange={(e) =>
+                                setCfg({ ...cfg, anthropicApiKey: e.currentTarget.value })
+                              }
+                            />
+                            <TextInput
+                              label="Claude Model"
+                              value={cfg.anthropicModel}
+                              onChange={(e) =>
+                                setCfg({ ...cfg, anthropicModel: e.currentTarget.value })
+                              }
+                            />
+                          </SimpleGrid>
+                        )}
+
+                        {cfg.provider === "openai" && (
+                          <Stack gap="xs">
+                            <TextInput
+                              label="Base URL"
+                              value={cfg.openaiBaseUrl}
+                              onChange={(e) =>
+                                setCfg({ ...cfg, openaiBaseUrl: e.currentTarget.value })
+                              }
+                            />
+                            <SimpleGrid cols={isWide ? 2 : 1} spacing="xs">
+                              <TextInput
+                                label="API Key"
+                                type="password"
+                                value={cfg.openaiApiKey}
+                                onChange={(e) =>
+                                  setCfg({ ...cfg, openaiApiKey: e.currentTarget.value })
+                                }
+                              />
+                              <TextInput
+                                label="Model"
+                                value={cfg.openaiModel}
+                                onChange={(e) =>
+                                  setCfg({ ...cfg, openaiModel: e.currentTarget.value })
+                                }
+                              />
+                            </SimpleGrid>
+                          </Stack>
+                        )}
+                      </Box>
+
+                      <Button type="submit" radius="md" fullWidth>
+                        Save Provider Settings
+                      </Button>
+                      {saveNotice && (
+                        <Text size="xs" c="dimmed" ta="center">
+                          {saveNotice}
+                        </Text>
+                      )}
+
+                      <Box className="wedoc-glass-card" p="sm">
+                        <Group justify="space-between" align="center">
+                          <Box>
+                            <Text size="xs" fw={700}>
+                              AI Skills Library
+                            </Text>
+                            <Text size="xs" c="dimmed">
+                              {activeSkillsCount} active skills · Import SKILL.md, Markdown, or JSON
+                            </Text>
+                          </Box>
+                          <Button
+                            size="xs"
+                            radius="md"
+                            variant="default"
+                            leftSection={<IconWand size={13} />}
+                            onClick={() => navigate("/settings/ai")}
+                          >
+                            Manage Skills
+                          </Button>
+                        </Group>
+                      </Box>
+                    </Stack>
+                  </form>
+                </div>
+              )}
+
+              {/* MCP BRIDGE TAB */}
+              {activeTab === "mcp" && (
+                <div
+                  className="wedoc-glass-scroll"
+                  style={{
+                    padding: "14px 16px",
+                    paddingLeft: canSplitBrowser ? 14 : 18,
+                  }}
+                >
+                  <Stack gap="sm">
+                    <Box className="wedoc-glass-card" p="sm">
+                      <Group justify="space-between" align="center" wrap="nowrap">
+                        <Group gap="xs" wrap="nowrap">
+                          <NeuralThinkingVisualizer
+                            active={true}
+                            variant="badge"
+                            dark={isDark}
+                            width={30}
+                            height={22}
+                          />
+                          <Box>
+                            <Text size="sm" fw={700} lh={1.2}>
+                              WeDoc.app · MCP Server
+                            </Text>
+                            <Text size="xs" c="dimmed">
+                              18 live tools · Free & Open Source
+                            </Text>
+                          </Box>
+                        </Group>
+                        <Badge size="sm" radius="xl" variant="default">
+                          wedoc · v2.6.4
+                        </Badge>
+                      </Group>
+
+                      <SimpleGrid cols={isWide ? 2 : 1} spacing={6} mt="sm">
+                        {MCP_TOOLS_LIST.map((tool) => (
+                          <Box
+                            key={tool.name}
+                            px={8}
+                            py={6}
+                            style={{
+                              borderRadius: 9,
+                              background: isDark
+                                ? "rgba(255,255,255,0.04)"
+                                : "rgba(15,23,42,0.04)",
+                              border: isDark
+                                ? "1px solid rgba(255,255,255,0.06)"
+                                : "1px solid rgba(15,23,42,0.06)",
+                            }}
+                          >
+                            <Code
+                              fz={11}
+                              style={{
+                                background: "transparent",
+                                padding: 0,
+                                fontWeight: 700,
+                              }}
+                            >
+                              {tool.name}
+                            </Code>
+                            <Text size="xs" c="dimmed" lh={1.3} mt={2}>
+                              {tool.desc}
+                            </Text>
+                          </Box>
+                        ))}
+                      </SimpleGrid>
+                    </Box>
+
+                    <Box className="wedoc-glass-card" p="sm">
+                      <Group justify="space-between" align="center" mb={6}>
+                        <Text size="xs" fw={700}>
+                          Claude Code CLI
+                        </Text>
+                        <Button
+                          size="compact-xs"
+                          radius="md"
+                          variant="default"
+                          leftSection={<IconCopy size={12} />}
+                          onClick={() => copyText(mcpCommand, "Copied Claude Code command")}
+                        >
+                          Copy
+                        </Button>
+                      </Group>
+                      <Code block style={{ overflowX: "auto" }}>
+                        {mcpCommand}
+                      </Code>
+                    </Box>
+
+                    <Box className="wedoc-glass-card" p="sm">
+                      <Group justify="space-between" align="center" mb={6}>
+                        <Text size="xs" fw={700}>
+                          Gemini CLI
+                        </Text>
+                        <Button
+                          size="compact-xs"
+                          radius="md"
+                          variant="default"
+                          leftSection={<IconCopy size={12} />}
+                          onClick={() => copyText(geminiCommand, "Copied Gemini CLI command")}
+                        >
+                          Copy
+                        </Button>
+                      </Group>
+                      <Code block style={{ overflowX: "auto" }}>
+                        {geminiCommand}
+                      </Code>
+                    </Box>
+
+                    <Box className="wedoc-glass-card" p="sm">
+                      <Group justify="space-between" align="center" mb={6}>
+                        <Text size="xs" fw={700}>
+                          Antigravity / Cursor / Claude Desktop JSON
+                        </Text>
+                        <Button
+                          size="compact-xs"
+                          radius="md"
+                          variant="default"
+                          leftSection={<IconCopy size={12} />}
+                          onClick={() => copyText(mcpJson, "Copied MCP JSON config")}
+                        >
+                          Copy JSON
+                        </Button>
+                      </Group>
+                      <Code block style={{ overflowX: "auto" }}>
+                        {mcpJson}
+                      </Code>
+                    </Box>
+
+                    {copiedLabel && (
+                      <Text size="xs" c="dimmed" ta="center">
+                        {copiedLabel}
+                      </Text>
+                    )}
+                  </Stack>
+                </div>
+              )}
+            </Box>
+          )}
+        </Box>
       </Box>
     </Portal>
   );

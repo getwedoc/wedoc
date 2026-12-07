@@ -47,6 +47,59 @@ export interface WedocAiConfig {
   openaiModel: string;
 }
 
+export type WedocSkillCategory = "research" | "writing" | "editing" | "workspace" | "custom";
+
+export interface WedocAiSkill {
+  id: string;
+  slug: string;
+  name: string;
+  category: WedocSkillCategory;
+  description: string;
+  instructions: string;
+  triggers: string[];
+  enabled: boolean;
+  isDefault: boolean;
+  sourceFile?: string;
+  updatedAt: string;
+}
+
+export interface WedocAgentAction {
+  id: string;
+  tool: string;
+  args?: Record<string, any>;
+  status?: "running" | "done" | "error";
+  ok?: boolean;
+  summary: string;
+  navigateTo?: string;
+  mutated?: "space" | "page" | "workspace";
+  clientAction?: {
+    type: "create_workspace";
+    name: string;
+    parentDir?: string;
+    switchImmediately?: boolean;
+  };
+}
+
+export interface WebSearchResultItem {
+  title: string;
+  url: string;
+  snippet: string;
+  source: string;
+}
+
+export interface BrowsedPageResult {
+  ok: boolean;
+  url: string;
+  finalUrl: string;
+  title: string;
+  description: string;
+  content: string;
+  excerpt: string;
+  links: Array<{ text: string; url: string }>;
+  fetchedAt: string;
+  error?: string;
+}
+
 export const DEFAULT_WEDOC_AI_CONFIG: WedocAiConfig = {
   provider: "ollama",
   ollamaUrl: "http://localhost:11434",
@@ -82,7 +135,9 @@ export async function fetchWorkspaceGraph(): Promise<WorkspaceGraphResponse> {
   return res.data;
 }
 
-export async function fetchOllamaModels(ollamaUrl: string): Promise<{ ok: boolean; models: string[]; error?: string }> {
+export async function fetchOllamaModels(
+  ollamaUrl: string,
+): Promise<{ ok: boolean; models: string[]; error?: string }> {
   const res = await api.post("/wedoc/ai/ollama-models", { ollamaUrl });
   return res.data;
 }
@@ -90,8 +145,12 @@ export async function fetchOllamaModels(ollamaUrl: string): Promise<{ ok: boolea
 export async function sendWedocAiChat(
   payload: {
     prompt: string;
+    activePageSlug?: string;
     history: Array<{ role: string; content: string }>;
     useWorkspaceRag: boolean;
+    allowBrowser?: boolean;
+    enableTools?: boolean;
+    browserContext?: { url?: string; title?: string; content?: string };
     config: WedocAiConfig;
   },
   signal?: AbortSignal,
@@ -100,8 +159,170 @@ export async function sendWedocAiChat(
   reply?: string;
   error?: string;
   sources?: Array<{ id: string; title: string; slugId: string; spaceSlug: string }>;
+  actions?: WedocAgentAction[];
+  visitedUrls?: Array<{ url: string; title: string; excerpt?: string }>;
+  skillsUsed?: string[];
 }> {
   const res = await api.post("/wedoc/ai/chat", payload, { signal });
+  return res.data;
+}
+
+export interface WedocStreamHandlers {
+  onStatus?: (data: { stage: string; message: string }) => void;
+  onBrowser?: (data: {
+    action: "search" | "navigate" | "reading" | "done";
+    url?: string;
+    query?: string;
+    title?: string;
+    excerpt?: string;
+  }) => void;
+  onToolStart?: (data: WedocAgentAction) => void;
+  onToolResult?: (data: WedocAgentAction) => void;
+  onDone?: (data: {
+    ok: boolean;
+    reply: string;
+    sources?: Array<{ id: string; title: string; slugId: string; spaceSlug: string }>;
+    actions?: WedocAgentAction[];
+    visitedUrls?: Array<{ url: string; title: string; excerpt?: string }>;
+    skillsUsed?: string[];
+  }) => void;
+  onError?: (error: string) => void;
+}
+
+export async function streamWedocAiChat(
+  payload: {
+    prompt: string;
+    activePageSlug?: string;
+    history: Array<{ role: string; content: string }>;
+    useWorkspaceRag: boolean;
+    allowBrowser?: boolean;
+    enableTools?: boolean;
+    browserContext?: { url?: string; title?: string; content?: string };
+    config: WedocAiConfig;
+  },
+  handlers: WedocStreamHandlers,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch("/api/wedoc/ai/chat-stream", {
+    method: "POST",
+    credentials: "include",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
+
+  if (!res.ok || !res.body) {
+    const errText = await res.text().catch(() => "");
+    handlers.onError?.(errText || `HTTP ${res.status}`);
+    return;
+  }
+
+  const reader = res.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+
+  const processBlock = (block: string) => {
+    const lines = block.split(/\r?\n/);
+    let eventName = "message";
+    const dataLines: string[] = [];
+    for (const line of lines) {
+      if (line.startsWith("event:")) {
+        eventName = line.slice(6).trim();
+      } else if (line.startsWith("data:")) {
+        dataLines.push(line.slice(5).trim());
+      }
+    }
+    if (dataLines.length === 0) return;
+    let parsed: any;
+    try {
+      parsed = JSON.parse(dataLines.join("\n"));
+    } catch {
+      return;
+    }
+
+    if (eventName === "status") handlers.onStatus?.(parsed);
+    else if (eventName === "browser") handlers.onBrowser?.(parsed);
+    else if (eventName === "tool_start") handlers.onToolStart?.({ ...parsed, status: "running" });
+    else if (eventName === "tool_result")
+      handlers.onToolResult?.({ ...parsed, status: parsed.ok ? "done" : "error" });
+    else if (eventName === "done") handlers.onDone?.(parsed);
+    else if (eventName === "error") handlers.onError?.(parsed?.error || "AI request failed.");
+  };
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let sepIdx: number;
+    while ((sepIdx = buffer.indexOf("\n\n")) !== -1) {
+      const block = buffer.slice(0, sepIdx).trim();
+      buffer = buffer.slice(sepIdx + 2);
+      if (block) processBlock(block);
+    }
+  }
+  if (buffer.trim()) {
+    processBlock(buffer.trim());
+  }
+}
+
+export async function browserSearch(
+  query: string,
+  maxResults = 6,
+): Promise<{ ok: boolean; query: string; results: WebSearchResultItem[]; error?: string }> {
+  const res = await api.post("/wedoc/browser/search", { query, maxResults });
+  return res.data;
+}
+
+export async function browserFetch(url: string): Promise<BrowsedPageResult> {
+  const res = await api.post("/wedoc/browser/fetch", { url });
+  return res.data;
+}
+
+export async function saveBrowserPageToWedoc(payload: {
+  url: string;
+  title?: string;
+  spaceSlug?: string;
+}): Promise<{
+  ok: boolean;
+  page?: { id: string; slugId: string; title: string; spaceSlug: string; spaceName: string; navigateTo: string };
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/browser/save-page", payload);
+  return res.data;
+}
+
+export async function fetchAiSkills(): Promise<{ ok: boolean; skills: WedocAiSkill[] }> {
+  const res = await api.post("/wedoc/skills/list", {});
+  return res.data;
+}
+
+export async function upsertAiSkill(
+  skill: Partial<WedocAiSkill>,
+): Promise<{ ok: boolean; skill: WedocAiSkill; skills: WedocAiSkill[] }> {
+  const res = await api.post("/wedoc/skills/upsert", skill);
+  return res.data;
+}
+
+export async function importAiSkills(
+  content: string,
+  fileName: string,
+): Promise<{ ok: boolean; imported: WedocAiSkill[]; skills: WedocAiSkill[]; error?: string }> {
+  const res = await api.post("/wedoc/skills/import", { content, fileName });
+  return res.data;
+}
+
+export async function toggleAiSkill(
+  id: string,
+  enabled?: boolean,
+): Promise<{ ok: boolean; skill: WedocAiSkill; skills: WedocAiSkill[] }> {
+  const res = await api.post("/wedoc/skills/toggle", { id, enabled });
+  return res.data;
+}
+
+export async function deleteAiSkill(
+  id: string,
+): Promise<{ ok: boolean; skills: WedocAiSkill[]; error?: string }> {
+  const res = await api.post("/wedoc/skills/delete", { id });
   return res.data;
 }
 

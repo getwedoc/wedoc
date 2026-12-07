@@ -1,7 +1,10 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("wedocDesktop", {
+  isDesktop: true,
+  hasWebview: true,
   getConfig: () => ipcRenderer.invoke("wedoc:get-config"),
+  openExternal: (url) => ipcRenderer.invoke("wedoc:open-external", url),
   openLocalWorkspace: () => ipcRenderer.invoke("wedoc:open-local"),
   createWorkspace: (payload) => ipcRenderer.invoke("wedoc:create-workspace", payload),
   switchWorkspace: (folder) => ipcRenderer.invoke("wedoc:switch-workspace", folder),

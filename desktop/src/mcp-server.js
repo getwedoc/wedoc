@@ -2,12 +2,13 @@
 /**
  * WeDoc MCP Server (Model Context Protocol over stdio JSON-RPC 2.0)
  *
- * Clean, Blender-MCP-style integration for WeDoc Desktop.
- * Server ID: wedoc (WeDoc v2.6.1)
+ * Clean, Blender-MCP-style full-power integration for WeDoc Desktop.
+ * Server ID: wedoc (WeDoc v2.6.4)
  *
  * Works with Claude Code, Gemini CLI, Antigravity, Cursor, Windsurf, and Claude Desktop.
  */
 
+const crypto = require("crypto");
 const fs = require("fs");
 const http = require("http");
 const { createRequire } = require("module");
@@ -16,11 +17,13 @@ const path = require("path");
 const readline = require("readline");
 
 const APP_NAME = "WeDoc";
-const APP_VERSION = "2.6.3";
+const APP_VERSION = "2.6.4";
 
 const USER_DATA_DIR =
   process.env.WEDOC_DATA_DIR ||
   path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+const DESKTOP_CONFIG_PATH = path.join(USER_DATA_DIR, "config.json");
+const DEFAULT_WORKSPACES_BASE = path.join(os.homedir(), "Documents", "WeDoc Workspaces");
 
 function loadRuntimeConfig() {
   try {
@@ -30,6 +33,35 @@ function loadRuntimeConfig() {
     }
   } catch {}
   return {};
+}
+
+function loadDesktopConfig() {
+  try {
+    if (fs.existsSync(DESKTOP_CONFIG_PATH)) {
+      return JSON.parse(fs.readFileSync(DESKTOP_CONFIG_PATH, "utf8"));
+    }
+  } catch {}
+  return {
+    configVersion: 3,
+    mode: "local",
+    workspacesBaseDir: DEFAULT_WORKSPACES_BASE,
+    localWorkspaces: [],
+  };
+}
+
+function saveDesktopConfig(cfg) {
+  fs.mkdirSync(path.dirname(DESKTOP_CONFIG_PATH), { recursive: true });
+  fs.writeFileSync(DESKTOP_CONFIG_PATH, JSON.stringify(cfg, null, 2), "utf8");
+}
+
+function sanitizeFolderName(raw) {
+  return (
+    String(raw || "")
+      .replace(/[<>:"/\\|?*\x00-\x1F]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .slice(0, 72) || "New Workspace"
+  );
 }
 
 function getDatabaseUrl() {
@@ -115,7 +147,7 @@ function httpPostJson(baseUrl, urlPath, payload, cookie = "") {
         path: u.pathname + u.search,
         method: "POST",
         headers,
-        timeout: 10000,
+        timeout: 18000,
       },
       (res) => {
         let raw = "";
@@ -154,6 +186,35 @@ async function getLocalApiCookie() {
   return { baseUrl, cookie: cookies };
 }
 
+async function resolveSpaceRow(sql, spaceIdOrSlug) {
+  if (!spaceIdOrSlug) {
+    const rows = await sql`SELECT id, name, slug FROM spaces WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 1`;
+    return rows[0] || null;
+  }
+  const key = String(spaceIdOrSlug).trim();
+  const rows = await sql`
+    SELECT id, name, slug FROM spaces
+    WHERE deleted_at IS NULL
+      AND (id::text = ${key} OR LOWER(slug) = LOWER(${key}) OR LOWER(name) = LOWER(${key}))
+    LIMIT 1
+  `;
+  return rows[0] || null;
+}
+
+async function resolvePageRow(sql, pageIdOrSlug) {
+  const key = String(pageIdOrSlug || "").trim();
+  if (!key) return null;
+  const rows = await sql`
+    SELECT p.id, p.title, p.slug_id, p.space_id, s.slug AS space_slug, s.name AS space_name
+    FROM pages p
+    JOIN spaces s ON s.id = p.space_id
+    WHERE p.deleted_at IS NULL
+      AND (p.id::text = ${key} OR p.slug_id = ${key} OR LOWER(p.title) = LOWER(${key}))
+    LIMIT 1
+  `;
+  return rows[0] || null;
+}
+
 const TOOLS = [
   {
     name: "get_workspace_info",
@@ -162,9 +223,67 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "list_workspaces",
+    description: "List all local WeDoc workspaces saved on this computer and their folder paths.",
+    inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "create_workspace",
+    description:
+      "Create a brand-new isolated local WeDoc workspace saved in a local folder with the chosen name.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Workspace name (used for its local folder)." },
+        parentDir: {
+          type: "string",
+          description: "Optional parent folder path (defaults to ~/Documents/WeDoc Workspaces).",
+        },
+      },
+      required: ["name"],
+    },
+  },
+  {
     name: "list_spaces",
     description: "List all spaces (folders) in the active WeDoc workspace.",
     inputSchema: { type: "object", properties: {} },
+  },
+  {
+    name: "create_space",
+    description: "Create a new Space (folder) inside the live WeDoc desktop app.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Display name for the new folder/space." },
+        slug: { type: "string", description: "Optional short slug (letters/numbers)." },
+        description: { type: "string", description: "Optional short description." },
+      },
+      required: ["name"],
+    },
+  },
+  {
+    name: "update_space",
+    description: "Rename or update description of an existing Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        spaceIdOrSlug: { type: "string", description: "Space UUID, slug, or name." },
+        name: { type: "string", description: "New display name." },
+        description: { type: "string", description: "New description." },
+      },
+      required: ["spaceIdOrSlug"],
+    },
+  },
+  {
+    name: "delete_space",
+    description: "Move an existing Space to Trash (recoverable).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        spaceIdOrSlug: { type: "string", description: "Space UUID, slug, or name." },
+      },
+      required: ["spaceIdOrSlug"],
+    },
   },
   {
     name: "list_pages",
@@ -194,7 +313,69 @@ const TOOLS = [
     inputSchema: {
       type: "object",
       properties: {
-        slugOrId: { type: "string", description: "Page slug_id or UUID." },
+        slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
+      },
+      required: ["slugOrId"],
+    },
+  },
+  {
+    name: "create_page",
+    description:
+      "Create a new rich-formatted document page inside a WeDoc Space in real time using Markdown.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        spaceSlug: {
+          type: "string",
+          description: "Target space slug or name (defaults to first available space if omitted).",
+        },
+        title: { type: "string", description: "Page title." },
+        contentMarkdown: {
+          type: "string",
+          description: "Optional rich Markdown body content (headings, tables, lists, code, links).",
+        },
+        parentPageId: { type: "string", description: "Optional parent page UUID." },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    name: "update_page",
+    description:
+      "Directly edit an existing WeDoc page in real time: change title and/or replace, append, or prepend rich Markdown content.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
+        title: { type: "string", description: "Optional new title." },
+        contentMarkdown: { type: "string", description: "Optional Markdown content to write." },
+        operation: {
+          type: "string",
+          description: "How to apply contentMarkdown: replace, append, or prepend (default replace).",
+        },
+      },
+      required: ["slugOrId"],
+    },
+  },
+  {
+    name: "move_page",
+    description: "Move an existing page into a different Space.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
+        targetSpaceSlug: { type: "string", description: "Destination space slug, name, or UUID." },
+      },
+      required: ["slugOrId", "targetSpaceSlug"],
+    },
+  },
+  {
+    name: "delete_page",
+    description: "Soft-delete a page to Trash (recoverable).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
       },
       required: ["slugOrId"],
     },
@@ -205,37 +386,101 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
-    name: "create_space",
-    description: "Create a new Space (folder) inside the live WeDoc desktop app.",
+    name: "web_search",
+    description: "Search the live web for up-to-date information, documentation, and research sources.",
     inputSchema: {
       type: "object",
       properties: {
-        name: { type: "string", description: "Display name for the new folder/space." },
-        slug: { type: "string", description: "Optional short slug (letters/numbers)." },
-        description: { type: "string", description: "Optional short description." },
+        query: { type: "string", description: "Search query." },
+        maxResults: { type: "number", description: "Max results (default 6)." },
       },
-      required: ["name"],
+      required: ["query"],
     },
   },
   {
-    name: "create_page",
-    description: "Create a new document page inside a WeDoc Space in real time.",
+    name: "browse_url",
+    description: "Fetch and extract clean readable text, title, and links from any live webpage URL.",
     inputSchema: {
       type: "object",
       properties: {
-        spaceSlug: {
-          type: "string",
-          description: "Target space slug (defaults to first available space if omitted).",
-        },
-        title: { type: "string", description: "Page title." },
-        parentPageId: { type: "string", description: "Optional parent page UUID." },
+        url: { type: "string", description: "Full http:// or https:// URL." },
       },
-      required: ["title"],
+      required: ["url"],
     },
+  },
+  {
+    name: "list_skills",
+    description: "List all active and imported WeDoc AI skills configured in WeDoc Settings.",
+    inputSchema: { type: "object", properties: {} },
   },
 ];
 
 async function handleToolCall(name, args = {}) {
+  if (name === "list_workspaces") {
+    const dcfg = loadDesktopConfig();
+    return {
+      activeWorkspaceName: dcfg.workspaceName || "My WeDoc",
+      activeWorkspaceDir: dcfg.workspaceDir || null,
+      workspacesBaseDir: dcfg.workspacesBaseDir || DEFAULT_WORKSPACES_BASE,
+      workspaces: dcfg.localWorkspaces || [],
+    };
+  }
+
+  if (name === "create_workspace") {
+    const cleanName = sanitizeFolderName(args.name);
+    const dcfg = loadDesktopConfig();
+    const baseDir = String(args.parentDir || dcfg.workspacesBaseDir || DEFAULT_WORKSPACES_BASE);
+    const targetDir = path.join(baseDir, cleanName);
+    fs.mkdirSync(path.join(targetDir, "Pages"), { recursive: true });
+    const now = new Date().toISOString();
+    const list = Array.isArray(dcfg.localWorkspaces) ? dcfg.localWorkspaces : [];
+    const existing = list.find((w) => w.folder === targetDir);
+    const entry = existing || {
+      id: crypto.randomUUID(),
+      name: cleanName,
+      folder: targetDir,
+      lastOpened: now,
+    };
+    if (!existing) {
+      dcfg.localWorkspaces = [entry, ...list].slice(0, 30);
+      saveDesktopConfig(dcfg);
+    }
+    return {
+      ok: true,
+      created: !existing,
+      workspace: entry,
+      note: "Workspace registered in WeDoc. Open the Workspaces switcher in WeDoc.app to switch into it anytime.",
+    };
+  }
+
+  if (name === "web_search") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/search",
+      { query: args.query, maxResults: args.maxResults || 6 },
+      cookie,
+    );
+    return JSON.parse(res.body);
+  }
+
+  if (name === "browse_url") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/fetch",
+      { url: args.url },
+      cookie,
+    );
+    return JSON.parse(res.body);
+  }
+
+  if (name === "list_skills") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(baseUrl, "/api/wedoc/skills/list", {}, cookie);
+    return JSON.parse(res.body);
+  }
+
   const sql = getSql();
 
   if (name === "get_workspace_info") {
@@ -272,7 +517,7 @@ async function handleToolCall(name, args = {}) {
         SELECT p.id, p.title, p.slug_id, s.name AS space_name, s.slug AS space_slug, p.updated_at
         FROM pages p
         JOIN spaces s ON s.id = p.space_id
-        WHERE p.deleted_at IS NULL AND s.deleted_at IS NULL AND s.slug = ${String(args.spaceSlug)}
+        WHERE p.deleted_at IS NULL AND s.deleted_at IS NULL AND LOWER(s.slug) = LOWER(${String(args.spaceSlug)})
         ORDER BY p.updated_at DESC
         LIMIT ${limit}
       `;
@@ -301,25 +546,24 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "read_page") {
-    const key = String(args.slugOrId || "");
-    const pages = await sql`
+    const pageRow = await resolvePageRow(sql, args.slugOrId);
+    if (!pageRow) {
+      throw new Error(`Page not found: ${args.slugOrId}`);
+    }
+    const details = await sql`
       SELECT p.id, p.title, p.slug_id, s.name AS space_name, s.slug AS space_slug, p.text_content, p.updated_at
       FROM pages p
       JOIN spaces s ON s.id = p.space_id
-      WHERE p.deleted_at IS NULL AND (p.slug_id = ${key} OR p.id::text = ${key})
+      WHERE p.id = ${pageRow.id}
       LIMIT 1
     `;
-    if (!pages.length) {
-      throw new Error(`Page not found: ${key}`);
-    }
-    const page = pages[0];
     const backlinks = await sql`
       SELECT src.id, src.title, src.slug_id
       FROM backlinks b
       JOIN pages src ON src.id = b.source_page_id
-      WHERE b.target_page_id = ${page.id} AND src.deleted_at IS NULL
+      WHERE b.target_page_id = ${pageRow.id} AND src.deleted_at IS NULL
     `;
-    return { ...page, backlinks };
+    return { ...details[0], backlinks };
   }
 
   if (name === "get_knowledge_graph") {
@@ -362,12 +606,47 @@ async function handleToolCall(name, args = {}) {
     return JSON.parse(res.body).data;
   }
 
+  if (name === "update_space") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const space = await resolveSpaceRow(sql, args.spaceIdOrSlug);
+    if (!space) throw new Error(`Space not found: ${args.spaceIdOrSlug}`);
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/spaces/update",
+      {
+        spaceId: space.id,
+        name: args.name || space.name,
+        slug: space.slug,
+        description: args.description !== undefined ? args.description : undefined,
+      },
+      cookie,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Failed to update space (HTTP ${res.status}): ${res.body}`);
+    }
+    return JSON.parse(res.body).data;
+  }
+
+  if (name === "delete_space") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const space = await resolveSpaceRow(sql, args.spaceIdOrSlug);
+    if (!space) throw new Error(`Space not found: ${args.spaceIdOrSlug}`);
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/spaces/delete",
+      { spaceId: space.id },
+      cookie,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Failed to delete space (HTTP ${res.status}): ${res.body}`);
+    }
+    return { ok: true, trashed: space };
+  }
+
   if (name === "create_page") {
     const { baseUrl, cookie } = await getLocalApiCookie();
-    const spaces = args.spaceSlug
-      ? await sql`SELECT id, slug FROM spaces WHERE deleted_at IS NULL AND slug = ${String(args.spaceSlug)} LIMIT 1`
-      : await sql`SELECT id, slug FROM spaces WHERE deleted_at IS NULL ORDER BY created_at ASC LIMIT 1`;
-    if (!spaces.length) {
+    const space = await resolveSpaceRow(sql, args.spaceSlug);
+    if (!space) {
       throw new Error(
         args.spaceSlug
           ? `Space not found: ${args.spaceSlug}`
@@ -375,10 +654,14 @@ async function handleToolCall(name, args = {}) {
       );
     }
     const payload = {
-      spaceId: spaces[0].id,
+      spaceId: space.id,
       title: String(args.title || "Untitled").trim(),
     };
     if (args.parentPageId) payload.parentPageId = String(args.parentPageId);
+    if (args.contentMarkdown) {
+      payload.content = String(args.contentMarkdown);
+      payload.format = "markdown";
+    }
     const res = await httpPostJson(baseUrl, "/api/pages/create", payload, cookie);
     if (res.status < 200 || res.status >= 300) {
       throw new Error(`Failed to create page (HTTP ${res.status}): ${res.body}`);
@@ -386,8 +669,69 @@ async function handleToolCall(name, args = {}) {
     const created = JSON.parse(res.body).data;
     return {
       ...created,
-      url: `${baseUrl}/s/${spaces[0].slug}/p/${created.slugId}`,
+      url: `${baseUrl}/s/${space.slug}/p/${created.slugId}`,
     };
+  }
+
+  if (name === "update_page") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const pageRow = await resolvePageRow(sql, args.slugOrId);
+    if (!pageRow) throw new Error(`Page not found: ${args.slugOrId}`);
+    const payload = { pageId: pageRow.id };
+    if (args.title) payload.title = String(args.title);
+    if (args.contentMarkdown !== undefined) {
+      payload.content = String(args.contentMarkdown);
+      payload.format = "markdown";
+      const op = String(args.operation || "replace").toLowerCase();
+      payload.operation = op === "append" || op === "prepend" ? op : "replace";
+    }
+    const res = await httpPostJson(baseUrl, "/api/pages/update", payload, cookie);
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Failed to update page (HTTP ${res.status}): ${res.body}`);
+    }
+    return {
+      ...JSON.parse(res.body).data,
+      url: `${baseUrl}/s/${pageRow.space_slug}/p/${pageRow.slug_id}`,
+    };
+  }
+
+  if (name === "move_page") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const pageRow = await resolvePageRow(sql, args.slugOrId);
+    if (!pageRow) throw new Error(`Page not found: ${args.slugOrId}`);
+    const targetSpace = await resolveSpaceRow(sql, args.targetSpaceSlug);
+    if (!targetSpace) throw new Error(`Target space not found: ${args.targetSpaceSlug}`);
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/pages/move-to-space",
+      { pageId: pageRow.id, spaceId: targetSpace.id },
+      cookie,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Failed to move page (HTTP ${res.status}): ${res.body}`);
+    }
+    return {
+      ok: true,
+      pageId: pageRow.id,
+      targetSpace: targetSpace.slug,
+      url: `${baseUrl}/s/${targetSpace.slug}/p/${pageRow.slug_id}`,
+    };
+  }
+
+  if (name === "delete_page") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const pageRow = await resolvePageRow(sql, args.slugOrId);
+    if (!pageRow) throw new Error(`Page not found: ${args.slugOrId}`);
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/pages/delete",
+      { pageId: pageRow.id },
+      cookie,
+    );
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`Failed to delete page (HTTP ${res.status}): ${res.body}`);
+    }
+    return { ok: true, trashed: pageRow };
   }
 
   throw new Error(`Unknown WeDoc MCP tool: ${name}`);
@@ -414,7 +758,7 @@ async function handleMessage(msg) {
           version: APP_VERSION,
         },
         instructions:
-          `Connected to ${APP_NAME} v${APP_VERSION}. Use get_workspace_info, list_spaces, list_pages, search_pages, read_page, get_knowledge_graph, create_space, and create_page to inspect and edit the live WeDoc workspace.`,
+          `Connected to ${APP_NAME} v${APP_VERSION} (${TOOLS.length} tools). You can create/update/delete Spaces and Pages with rich Markdown, create new local Workspaces, query the Knowledge Graph, read active AI Skills, and run live web research.`,
       },
     });
     return;

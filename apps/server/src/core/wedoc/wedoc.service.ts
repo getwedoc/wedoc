@@ -2,8 +2,13 @@ import { Injectable } from '@nestjs/common';
 import { InjectKysely } from 'nestjs-kysely';
 import { KyselyDB } from '@docmost/db/types/kysely.types';
 import { SpaceMemberRepo } from '@docmost/db/repos/space/space-member.repo';
+import { User } from '@docmost/db/types/entity.types';
 import * as os from 'os';
 import * as QRCode from 'qrcode';
+import { PageService } from '../page/services/page.service';
+import { SpaceService } from '../space/services/space.service';
+import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
+import { WedocWebResearchService } from './wedoc-web-research.service';
 
 export interface WedocAiConfigDto {
   provider?: 'ollama' | 'gemini' | 'anthropic' | 'openai';
@@ -18,11 +23,281 @@ export interface WedocAiConfigDto {
   openaiModel?: string;
 }
 
+export interface WedocAgentActionRecord {
+  id: string;
+  tool: string;
+  args: Record<string, any>;
+  ok: boolean;
+  summary: string;
+  navigateTo?: string;
+  mutated?: 'space' | 'page' | 'workspace';
+  clientAction?: {
+    type: 'create_workspace';
+    name: string;
+    parentDir?: string;
+    switchImmediately?: boolean;
+  };
+}
+
+export interface WedocAgentStreamEvent {
+  type: 'status' | 'browser' | 'tool_start' | 'tool_result' | 'done' | 'error';
+  payload: Record<string, any>;
+}
+
+interface AgentToolSchema {
+  name: string;
+  description: string;
+  parameters: {
+    type: 'object';
+    properties: Record<string, { type: string; description: string; enum?: string[] }>;
+    required?: string[];
+  };
+}
+
+const AGENT_TOOLS: AgentToolSchema[] = [
+  {
+    name: 'get_workspace_info',
+    description: 'Get active WeDoc workspace overview, space count, and page count.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'list_spaces',
+    description: 'List all spaces (folders) in the current WeDoc workspace with their IDs and slugs.',
+    parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'create_space',
+    description: 'Create a new Space (folder) inside the active WeDoc workspace.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Display name of the new space/folder.' },
+        slug: { type: 'string', description: 'Optional short alphanumeric slug.' },
+        description: { type: 'string', description: 'Optional description of the space.' },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'update_space',
+    description: 'Rename or update description of an existing Space.',
+    parameters: {
+      type: 'object',
+      properties: {
+        spaceIdOrSlug: { type: 'string', description: 'Target space slug, name, or UUID.' },
+        name: { type: 'string', description: 'New display name.' },
+        description: { type: 'string', description: 'New description.' },
+      },
+      required: ['spaceIdOrSlug'],
+    },
+  },
+  {
+    name: 'delete_space',
+    description: 'Move an existing Space to Trash (recoverable).',
+    parameters: {
+      type: 'object',
+      properties: {
+        spaceIdOrSlug: { type: 'string', description: 'Target space slug, name, or UUID.' },
+      },
+      required: ['spaceIdOrSlug'],
+    },
+  },
+  {
+    name: 'list_pages',
+    description: 'List pages in the workspace or inside a specific Space.',
+    parameters: {
+      type: 'object',
+      properties: {
+        spaceSlug: { type: 'string', description: 'Optional space slug or name filter.' },
+        limit: { type: 'number', description: 'Max pages to return (default 40).' },
+      },
+    },
+  },
+  {
+    name: 'search_pages',
+    description: 'Search across WeDoc page titles and document bodies.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Keywords to search.' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'read_page',
+    description: 'Read the full text, title, space, and backlinks of an existing WeDoc page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageIdOrSlug: { type: 'string', description: 'Page slugId, UUID, or exact title.' },
+      },
+      required: ['pageIdOrSlug'],
+    },
+  },
+  {
+    name: 'create_page',
+    description:
+      'Create a new rich-formatted WeDoc page inside a Space using Markdown content (headings, lists, tables, code blocks, links).',
+    parameters: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: 'Title of the new page.' },
+        spaceSlug: {
+          type: 'string',
+          description: 'Target space slug or name (defaults to first available space if omitted).',
+        },
+        contentMarkdown: {
+          type: 'string',
+          description: 'Rich Markdown body content for the new page.',
+        },
+        parentPageId: {
+          type: 'string',
+          description: 'Optional parent page UUID or slugId to nest under.',
+        },
+      },
+      required: ['title'],
+    },
+  },
+  {
+    name: 'update_page',
+    description:
+      'Directly edit an existing WeDoc page: update its title and/or replace, append, or prepend rich Markdown content in real time.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageIdOrSlug: { type: 'string', description: 'Page slugId, UUID, or exact title.' },
+        title: { type: 'string', description: 'Optional new page title.' },
+        contentMarkdown: {
+          type: 'string',
+          description: 'Markdown content to write into the page.',
+        },
+        operation: {
+          type: 'string',
+          description: 'How to apply contentMarkdown: replace, append, or prepend (default replace).',
+          enum: ['replace', 'append', 'prepend'],
+        },
+      },
+      required: ['pageIdOrSlug'],
+    },
+  },
+  {
+    name: 'move_page',
+    description: 'Move an existing page to a different Space.',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageIdOrSlug: { type: 'string', description: 'Page slugId, UUID, or title.' },
+        targetSpaceSlug: { type: 'string', description: 'Destination space slug or name.' },
+      },
+      required: ['pageIdOrSlug', 'targetSpaceSlug'],
+    },
+  },
+  {
+    name: 'delete_page',
+    description: 'Move a page to Trash (soft-delete, recoverable).',
+    parameters: {
+      type: 'object',
+      properties: {
+        pageIdOrSlug: { type: 'string', description: 'Page slugId, UUID, or title.' },
+      },
+      required: ['pageIdOrSlug'],
+    },
+  },
+  {
+    name: 'create_workspace',
+    description:
+      'Create a brand-new isolated local WeDoc workspace saved in a local folder with the chosen name.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Name for the new workspace (and its local folder).' },
+        parentDir: {
+          type: 'string',
+          description: 'Optional parent directory path (defaults to user workspaces folder).',
+        },
+        switchImmediately: {
+          type: 'boolean',
+          description: 'Whether to switch into the new workspace right away (default true).',
+        },
+      },
+      required: ['name'],
+    },
+  },
+  {
+    name: 'web_search',
+    description:
+      'Search the live web using the WeDoc Research Browser to find up-to-date information, articles, papers, and documentation.',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Web search query.' },
+        maxResults: { type: 'number', description: 'Number of results (1-8, default 5).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'browse_url',
+    description:
+      'Open and read a live webpage URL inside the WeDoc AI Research Browser so the user can watch live and you can extract verified content.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Full https:// or http:// URL to open and read.' },
+      },
+      required: ['url'],
+    },
+  },
+];
+
+function slugifySpaceName(raw: string): string {
+  const clean = String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '')
+    .slice(0, 22);
+  return clean || `space${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function parseXmlToolCalls(text: string): Array<{ tool: string; args: Record<string, any> }> {
+  const calls: Array<{ tool: string; args: Record<string, any> }> = [];
+  const regex = /<wedoc_tool>\s*([\s\S]*?)\s*<\/wedoc_tool>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = regex.exec(text)) !== null) {
+    try {
+      const parsed = JSON.parse(match[1].trim());
+      const toolName = parsed?.tool || parsed?.name;
+      if (typeof toolName === 'string' && toolName.trim()) {
+        calls.push({
+          tool: toolName.trim(),
+          args:
+            parsed?.args && typeof parsed.args === 'object'
+              ? parsed.args
+              : parsed?.arguments && typeof parsed.arguments === 'object'
+                ? parsed.arguments
+                : {},
+        });
+      }
+    } catch {}
+  }
+  return calls;
+}
+
+function stripXmlToolCalls(text: string): string {
+  return String(text || '')
+    .replace(/<wedoc_tool>[\s\S]*?<\/wedoc_tool>/gi, '')
+    .trim();
+}
+
 @Injectable()
 export class WedocService {
   constructor(
     @InjectKysely() private readonly db: KyselyDB,
     private readonly spaceMemberRepo: SpaceMemberRepo,
+    private readonly pageService: PageService,
+    private readonly spaceService: SpaceService,
+    private readonly skillsService: WedocSkillsService,
+    private readonly webResearchService: WedocWebResearchService,
   ) {}
 
   async getWorkspaceGraph(userId: string, workspaceId: string) {
@@ -83,8 +358,14 @@ export class WedocService {
     const degree = new Map<string, number>();
     const edges: Array<{ source: string; target: string; kind: 'link' | 'parent' }> = [];
     const seenEdges = new Set<string>();
-    const backlinksByPageId: Record<string, Array<{ id: string; title: string; slugId: string; spaceSlug: string }>> = {};
-    const unlinkedMentionsByPageId: Record<string, Array<{ id: string; title: string; slugId: string; spaceSlug: string; snippet: string }>> = {};
+    const backlinksByPageId: Record<
+      string,
+      Array<{ id: string; title: string; slugId: string; spaceSlug: string }>
+    > = {};
+    const unlinkedMentionsByPageId: Record<
+      string,
+      Array<{ id: string; title: string; slugId: string; spaceSlug: string; snippet: string }>
+    > = {};
 
     for (const p of pages) {
       degree.set(p.id, 0);
@@ -92,7 +373,6 @@ export class WedocService {
       unlinkedMentionsByPageId[p.id] = [];
     }
 
-    // Explicit backlink edges
     for (const bl of backlinks) {
       if (bl.sourcePageId === bl.targetPageId) continue;
       const key = `${bl.sourcePageId}->${bl.targetPageId}`;
@@ -113,7 +393,6 @@ export class WedocService {
       }
     }
 
-    // Structural parent-child edges so hierarchical docs stay visually grouped
     for (const p of pages) {
       if (p.parentPageId && pageById.has(p.parentPageId) && p.parentPageId !== p.id) {
         const key = `${p.parentPageId}->${p.id}`;
@@ -126,7 +405,6 @@ export class WedocService {
       }
     }
 
-    // Detect plain-text unlinked mentions across pages
     for (const src of pages) {
       const txt = String(src.textContent || '');
       if (!txt) continue;
@@ -189,31 +467,862 @@ export class WedocService {
       return {
         ok: false,
         models: [],
-        error: 'Ollama not reachable on localhost:11434. Start Ollama or choose Gemini, Claude, or OpenAI.',
+        error:
+          'Ollama not reachable on localhost:11434. Start Ollama or choose Gemini, Claude, or OpenAI.',
       };
     }
   }
 
+  private async resolveUserSpaces(userId: string, workspaceId: string) {
+    const userSpaceIds = this.spaceMemberRepo.getUserSpaceIdsQuery(userId);
+    return this.db
+      .selectFrom('spaces')
+      .selectAll()
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('id', 'in', userSpaceIds)
+      .orderBy('createdAt', 'asc')
+      .execute();
+  }
+
+  private async findSpace(userId: string, workspaceId: string, identifier?: string) {
+    const spaces = await this.resolveUserSpaces(userId, workspaceId);
+    if (!identifier) return spaces[0] || null;
+    const needle = String(identifier).trim().toLowerCase();
+    return (
+      spaces.find((s) => s.id.toLowerCase() === needle) ||
+      spaces.find((s) => s.slug.toLowerCase() === needle) ||
+      spaces.find((s) => s.name.toLowerCase() === needle) ||
+      spaces.find((s) => s.name.toLowerCase().includes(needle)) ||
+      null
+    );
+  }
+
+  private async findPage(userId: string, workspaceId: string, identifier: string) {
+    const spaces = await this.resolveUserSpaces(userId, workspaceId);
+    const spaceIds = spaces.map((s) => s.id);
+    if (spaceIds.length === 0) return null;
+
+    const needle = String(identifier || '').trim();
+    if (!needle) return null;
+
+    const pages = await this.db
+      .selectFrom('pages')
+      .selectAll()
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('spaceId', 'in', spaceIds)
+      .limit(300)
+      .execute();
+
+    const lower = needle.toLowerCase();
+    return (
+      pages.find((p) => p.id.toLowerCase() === lower) ||
+      pages.find((p) => p.slugId.toLowerCase() === lower) ||
+      pages.find((p) => String(p.title || '').toLowerCase() === lower) ||
+      pages.find((p) => String(p.title || '').toLowerCase().includes(lower)) ||
+      null
+    );
+  }
+
+  async saveWebPageToWedoc(
+    user: User,
+    workspaceId: string,
+    params: { url: string; title?: string; spaceSlug?: string },
+  ) {
+    const browsed = await this.webResearchService.browseUrl(params.url);
+    const space = await this.findSpace(user.id, workspaceId, params.spaceSlug);
+    if (!space) {
+      throw new Error('No accessible Space found in your workspace.');
+    }
+    const pageTitle = String(params.title || browsed.title || params.url).trim().slice(0, 140);
+    const md = [
+      `> Source: [${browsed.finalUrl || params.url}](${browsed.finalUrl || params.url})`,
+      `> Captured: ${new Date().toLocaleString()}`,
+      '',
+      browsed.description ? `**Summary:** ${browsed.description}\n` : '',
+      browsed.content || 'Could not extract readable text from this page.',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    const created = await this.pageService.create(user.id, workspaceId, {
+      title: pageTitle,
+      spaceId: space.id,
+      content: md,
+      format: 'markdown',
+    } as any);
+
+    return {
+      ok: true,
+      page: {
+        id: created.id,
+        slugId: created.slugId,
+        title: created.title,
+        spaceSlug: space.slug,
+        spaceName: space.name,
+        navigateTo: `/s/${space.slug}/p/${created.slugId}`,
+      },
+    };
+  }
+
+  private async executeAgentTool(
+    user: User,
+    workspaceId: string,
+    toolName: string,
+    args: Record<string, any>,
+    options: {
+      allowBrowser: boolean;
+      onEvent?: (ev: WedocAgentStreamEvent) => void;
+      visitedUrls: Array<{ url: string; title: string; excerpt?: string }>;
+    },
+  ): Promise<{
+    ok: boolean;
+    summary: string;
+    result: any;
+    navigateTo?: string;
+    mutated?: 'space' | 'page' | 'workspace';
+    clientAction?: WedocAgentActionRecord['clientAction'];
+  }> {
+    try {
+      if (toolName === 'get_workspace_info') {
+        const ws = await this.db
+          .selectFrom('workspaces')
+          .select(['id', 'name', 'description'])
+          .where('id', '=', workspaceId)
+          .executeTakeFirst();
+        const spaces = await this.resolveUserSpaces(user.id, workspaceId);
+        const spaceIds = spaces.map((s) => s.id);
+        const pageCount =
+          spaceIds.length > 0
+            ? await this.db
+                .selectFrom('pages')
+                .select((eb) => eb.fn.countAll<number>().as('count'))
+                .where('workspaceId', '=', workspaceId)
+                .where('deletedAt', 'is', null)
+                .where('spaceId', 'in', spaceIds)
+                .executeTakeFirst()
+            : { count: 0 };
+        return {
+          ok: true,
+          summary: `Workspace "${ws?.name || 'WeDoc'}" (${spaces.length} spaces, ${Number(pageCount?.count || 0)} pages)`,
+          result: {
+            workspace: ws,
+            spaceCount: spaces.length,
+            pageCount: Number(pageCount?.count || 0),
+            spaces: spaces.map((s) => ({ id: s.id, name: s.name, slug: s.slug })),
+          },
+        };
+      }
+
+      if (toolName === 'list_spaces') {
+        const spaces = await this.resolveUserSpaces(user.id, workspaceId);
+        return {
+          ok: true,
+          summary: `Found ${spaces.length} space${spaces.length === 1 ? '' : 's'}`,
+          result: spaces.map((s) => ({
+            id: s.id,
+            name: s.name,
+            slug: s.slug,
+            description: s.description || '',
+          })),
+        };
+      }
+
+      if (toolName === 'create_space') {
+        const name = String(args?.name || '').trim();
+        if (!name) return { ok: false, summary: 'Space name is required', result: { error: 'Missing name' } };
+        const baseSlug = slugifySpaceName(args?.slug || name);
+        const existing = await this.resolveUserSpaces(user.id, workspaceId);
+        let slug = baseSlug;
+        let suffix = 2;
+        while (existing.some((s) => s.slug.toLowerCase() === slug.toLowerCase())) {
+          slug = `${baseSlug.slice(0, 18)}${suffix++}`;
+        }
+        const created = await this.spaceService.createSpace(user, workspaceId, {
+          name,
+          slug,
+          description: args?.description ? String(args.description) : undefined,
+        } as any);
+        return {
+          ok: true,
+          summary: `Created space "${created.name}"`,
+          mutated: 'space',
+          navigateTo: `/s/${created.slug}`,
+          result: {
+            id: created.id,
+            name: created.name,
+            slug: created.slug,
+            description: created.description || '',
+          },
+        };
+      }
+
+      if (toolName === 'update_space') {
+        const space = await this.findSpace(user.id, workspaceId, args?.spaceIdOrSlug);
+        if (!space) {
+          return { ok: false, summary: `Space "${args?.spaceIdOrSlug}" not found`, result: { error: 'Space not found' } };
+        }
+        const updated = await this.spaceService.updateSpace(
+          {
+            spaceId: space.id,
+            name: args?.name ? String(args.name) : space.name,
+            description: args?.description !== undefined ? String(args.description) : space.description,
+            slug: space.slug,
+          } as any,
+          workspaceId,
+        );
+        return {
+          ok: true,
+          summary: `Updated space "${updated.name}"`,
+          mutated: 'space',
+          navigateTo: `/s/${updated.slug}`,
+          result: { id: updated.id, name: updated.name, slug: updated.slug },
+        };
+      }
+
+      if (toolName === 'delete_space') {
+        const space = await this.findSpace(user.id, workspaceId, args?.spaceIdOrSlug);
+        if (!space) {
+          return { ok: false, summary: `Space "${args?.spaceIdOrSlug}" not found`, result: { error: 'Space not found' } };
+        }
+        await this.spaceService.trashSpace(space, user);
+        return {
+          ok: true,
+          summary: `Moved space "${space.name}" to Trash`,
+          mutated: 'space',
+          result: { deleted: true, id: space.id, name: space.name },
+        };
+      }
+
+      if (toolName === 'list_pages') {
+        const spaces = await this.resolveUserSpaces(user.id, workspaceId);
+        const spaceMap = new Map(spaces.map((s) => [s.id, s]));
+        let targetIds = spaces.map((s) => s.id);
+        if (args?.spaceSlug) {
+          const sp = await this.findSpace(user.id, workspaceId, args.spaceSlug);
+          if (sp) targetIds = [sp.id];
+        }
+        const limit = Math.max(1, Math.min(100, Number(args?.limit) || 40));
+        const pages =
+          targetIds.length > 0
+            ? await this.db
+                .selectFrom('pages')
+                .select(['id', 'slugId', 'title', 'spaceId', 'parentPageId', 'updatedAt'])
+                .where('workspaceId', '=', workspaceId)
+                .where('deletedAt', 'is', null)
+                .where('spaceId', 'in', targetIds)
+                .orderBy('updatedAt', 'desc')
+                .limit(limit)
+                .execute()
+            : [];
+        return {
+          ok: true,
+          summary: `Listed ${pages.length} page${pages.length === 1 ? '' : 's'}`,
+          result: pages.map((p) => ({
+            id: p.id,
+            slugId: p.slugId,
+            title: p.title || 'Untitled',
+            spaceSlug: spaceMap.get(p.spaceId)?.slug || '',
+            spaceName: spaceMap.get(p.spaceId)?.name || '',
+            parentPageId: p.parentPageId,
+          })),
+        };
+      }
+
+      if (toolName === 'search_pages') {
+        const query = String(args?.query || '').trim().toLowerCase();
+        const spaces = await this.resolveUserSpaces(user.id, workspaceId);
+        const spaceMap = new Map(spaces.map((s) => [s.id, s]));
+        const spaceIds = spaces.map((s) => s.id);
+        const pages =
+          spaceIds.length > 0
+            ? await this.db
+                .selectFrom('pages')
+                .select(['id', 'slugId', 'title', 'spaceId', 'textContent'])
+                .where('workspaceId', '=', workspaceId)
+                .where('deletedAt', 'is', null)
+                .where('spaceId', 'in', spaceIds)
+                .limit(250)
+                .execute()
+            : [];
+        const tokens = query.split(/\s+/).filter(Boolean);
+        const hits = pages
+          .map((p) => {
+            const t = String(p.title || '').toLowerCase();
+            const b = String(p.textContent || '').toLowerCase();
+            let score = 0;
+            if (t.includes(query)) score += 10;
+            if (b.includes(query)) score += 4;
+            for (const tok of tokens) {
+              if (t.includes(tok)) score += 3;
+              if (b.includes(tok)) score += 1;
+            }
+            return { p, score };
+          })
+          .filter((x) => x.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .slice(0, 12)
+          .map(({ p }) => ({
+            id: p.id,
+            slugId: p.slugId,
+            title: p.title || 'Untitled',
+            spaceSlug: spaceMap.get(p.spaceId)?.slug || '',
+            excerpt: String(p.textContent || '').slice(0, 260),
+          }));
+        return {
+          ok: true,
+          summary: `Found ${hits.length} matching page${hits.length === 1 ? '' : 's'} for "${args?.query}"`,
+          result: hits,
+        };
+      }
+
+      if (toolName === 'read_page') {
+        const page = await this.findPage(user.id, workspaceId, args?.pageIdOrSlug);
+        if (!page) {
+          return {
+            ok: false,
+            summary: `Page "${args?.pageIdOrSlug}" not found`,
+            result: { error: 'Page not found' },
+          };
+        }
+        const space = await this.findSpace(user.id, workspaceId, page.spaceId);
+        return {
+          ok: true,
+          summary: `Read page "${page.title || 'Untitled'}"`,
+          result: {
+            id: page.id,
+            slugId: page.slugId,
+            title: page.title || 'Untitled',
+            spaceSlug: space?.slug || '',
+            spaceName: space?.name || '',
+            textContent: String(page.textContent || '').slice(0, 8000),
+          },
+        };
+      }
+
+      if (toolName === 'create_page') {
+        const title = String(args?.title || '').trim();
+        if (!title) return { ok: false, summary: 'Page title is required', result: { error: 'Missing title' } };
+        let space = await this.findSpace(user.id, workspaceId, args?.spaceSlug);
+        if (!space && args?.spaceSlug) {
+          // Auto-create requested space if it does not exist yet
+          const slug = slugifySpaceName(args.spaceSlug);
+          space = await this.spaceService.createSpace(user, workspaceId, {
+            name: String(args.spaceSlug),
+            slug,
+          } as any);
+        }
+        if (!space) {
+          return { ok: false, summary: 'No Space available to create page', result: { error: 'No space found' } };
+        }
+        let parentPageId: string | undefined;
+        if (args?.parentPageId) {
+          const parent = await this.findPage(user.id, workspaceId, args.parentPageId);
+          if (parent && parent.spaceId === space.id) {
+            parentPageId = parent.id;
+          }
+        }
+        const contentMd = args?.contentMarkdown ? String(args.contentMarkdown) : undefined;
+        const created = await this.pageService.create(user.id, workspaceId, {
+          title,
+          spaceId: space.id,
+          parentPageId,
+          content: contentMd,
+          format: contentMd ? 'markdown' : undefined,
+        } as any);
+        return {
+          ok: true,
+          summary: `Created page "${created.title}" in ${space.name}`,
+          mutated: 'page',
+          navigateTo: `/s/${space.slug}/p/${created.slugId}`,
+          result: {
+            id: created.id,
+            slugId: created.slugId,
+            title: created.title,
+            spaceSlug: space.slug,
+            spaceName: space.name,
+            url: `/s/${space.slug}/p/${created.slugId}`,
+          },
+        };
+      }
+
+      if (toolName === 'update_page') {
+        const page = await this.findPage(user.id, workspaceId, args?.pageIdOrSlug);
+        if (!page) {
+          return {
+            ok: false,
+            summary: `Page "${args?.pageIdOrSlug}" not found`,
+            result: { error: 'Page not found' },
+          };
+        }
+        const space = await this.findSpace(user.id, workspaceId, page.spaceId);
+        const opRaw = String(args?.operation || 'replace').toLowerCase();
+        const operation =
+          opRaw === 'append' || opRaw === 'prepend' ? opRaw : 'replace';
+        const contentMd =
+          args?.contentMarkdown !== undefined ? String(args.contentMarkdown) : undefined;
+        const updated = await this.pageService.update(
+          page,
+          {
+            pageId: page.id,
+            title: args?.title ? String(args.title) : undefined,
+            content: contentMd,
+            operation: contentMd !== undefined ? operation : undefined,
+            format: contentMd !== undefined ? 'markdown' : undefined,
+          } as any,
+          user,
+        );
+        return {
+          ok: true,
+          summary: `Edited page "${updated?.title || page.title}" (${operation})`,
+          mutated: 'page',
+          navigateTo: space ? `/s/${space.slug}/p/${page.slugId}` : undefined,
+          result: {
+            id: page.id,
+            slugId: page.slugId,
+            title: updated?.title || page.title,
+            operation,
+            spaceSlug: space?.slug || '',
+          },
+        };
+      }
+
+      if (toolName === 'move_page') {
+        const page = await this.findPage(user.id, workspaceId, args?.pageIdOrSlug);
+        if (!page) {
+          return { ok: false, summary: `Page "${args?.pageIdOrSlug}" not found`, result: { error: 'Page not found' } };
+        }
+        const targetSpace = await this.findSpace(user.id, workspaceId, args?.targetSpaceSlug);
+        if (!targetSpace) {
+          return { ok: false, summary: `Space "${args?.targetSpaceSlug}" not found`, result: { error: 'Space not found' } };
+        }
+        await this.pageService.movePageToSpace(page, targetSpace.id, user.id);
+        return {
+          ok: true,
+          summary: `Moved "${page.title}" to ${targetSpace.name}`,
+          mutated: 'page',
+          navigateTo: `/s/${targetSpace.slug}/p/${page.slugId}`,
+          result: { moved: true, pageId: page.id, spaceSlug: targetSpace.slug },
+        };
+      }
+
+      if (toolName === 'delete_page') {
+        const page = await this.findPage(user.id, workspaceId, args?.pageIdOrSlug);
+        if (!page) {
+          return { ok: false, summary: `Page "${args?.pageIdOrSlug}" not found`, result: { error: 'Page not found' } };
+        }
+        await this.pageService.removePage(page.id, user.id, workspaceId);
+        return {
+          ok: true,
+          summary: `Moved page "${page.title}" to Trash`,
+          mutated: 'page',
+          result: { deleted: true, id: page.id, title: page.title },
+        };
+      }
+
+      if (toolName === 'create_workspace') {
+        const name = String(args?.name || '').trim();
+        if (!name) {
+          return { ok: false, summary: 'Workspace name is required', result: { error: 'Missing name' } };
+        }
+        const parentDir = args?.parentDir ? String(args.parentDir).trim() : undefined;
+        const switchImmediately = args?.switchImmediately !== false;
+        return {
+          ok: true,
+          summary: `Creating local workspace "${name}"`,
+          mutated: 'workspace',
+          clientAction: {
+            type: 'create_workspace',
+            name,
+            parentDir,
+            switchImmediately,
+          },
+          result: {
+            scheduled: true,
+            name,
+            parentDir: parentDir || 'default WeDoc Workspaces folder',
+            switchImmediately,
+          },
+        };
+      }
+
+      if (toolName === 'web_search') {
+        if (!options.allowBrowser) {
+          return {
+            ok: false,
+            summary: 'Browser access is turned off',
+            result: {
+              error: 'Live Browser access is disabled. Ask the user to enable Browser Access in the AI panel.',
+            },
+          };
+        }
+        const query = String(args?.query || '').trim();
+        options.onEvent?.({
+          type: 'browser',
+          payload: {
+            action: 'search',
+            query,
+            url: `https://duckduckgo.com/?q=${encodeURIComponent(query)}`,
+            title: `Searching: ${query}`,
+          },
+        });
+        const res = await this.webResearchService.webSearch(query, args?.maxResults || 5);
+        return {
+          ok: res.ok,
+          summary: res.ok
+            ? `Searched web for "${query}" (${res.results.length} results)`
+            : res.error || 'Web search failed',
+          result: res,
+        };
+      }
+
+      if (toolName === 'browse_url') {
+        if (!options.allowBrowser) {
+          return {
+            ok: false,
+            summary: 'Browser access is turned off',
+            result: {
+              error: 'Live Browser access is disabled. Ask the user to enable Browser Access in the AI panel.',
+            },
+          };
+        }
+        const rawUrl = String(args?.url || '').trim();
+        options.onEvent?.({
+          type: 'browser',
+          payload: {
+            action: 'navigate',
+            url: rawUrl,
+            title: `Opening ${rawUrl}`,
+          },
+        });
+        const page = await this.webResearchService.browseUrl(rawUrl);
+        if (page.ok) {
+          options.visitedUrls.push({
+            url: page.finalUrl || page.url,
+            title: page.title || page.url,
+            excerpt: page.excerpt,
+          });
+          options.onEvent?.({
+            type: 'browser',
+            payload: {
+              action: 'reading',
+              url: page.finalUrl || page.url,
+              title: page.title || page.url,
+              excerpt: page.excerpt,
+            },
+          });
+        }
+        return {
+          ok: page.ok,
+          summary: page.ok
+            ? `Read "${page.title || page.url}"`
+            : page.error || `Failed to load ${rawUrl}`,
+          result: page.ok
+            ? {
+                url: page.finalUrl,
+                title: page.title,
+                description: page.description,
+                content: page.content.slice(0, 6500),
+                links: page.links.slice(0, 10),
+              }
+            : { error: page.error, url: rawUrl },
+        };
+      }
+
+      return {
+        ok: false,
+        summary: `Unknown tool "${toolName}"`,
+        result: { error: `Unknown tool "${toolName}"` },
+      };
+    } catch (err: any) {
+      return {
+        ok: false,
+        summary: `${toolName} failed: ${err?.message || 'Error'}`,
+        result: { error: err?.message || 'Tool execution failed' },
+      };
+    }
+  }
+
+  private async callProviderOnce(params: {
+    cfg: WedocAiConfigDto;
+    systemPrompt: string;
+    messages: Array<{ role: 'user' | 'assistant'; content: string }>;
+    tools: AgentToolSchema[];
+    useNativeTools: boolean;
+  }): Promise<{
+    text: string;
+    toolCalls: Array<{ tool: string; args: Record<string, any> }>;
+  }> {
+    const { cfg, systemPrompt, messages, tools, useNativeTools } = params;
+    const provider = cfg.provider || 'ollama';
+
+    if (provider === 'ollama') {
+      const base = String(cfg.ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '');
+      const model = cfg.ollamaModel || 'llama3.2';
+      const ollamaTools = useNativeTools
+        ? tools.map((t) => ({
+            type: 'function',
+            function: {
+              name: t.name,
+              description: t.description,
+              parameters: t.parameters,
+            },
+          }))
+        : undefined;
+
+      const sendReq = async (includeTools: boolean) => {
+        const body: any = {
+          model,
+          stream: false,
+          messages: [{ role: 'system', content: systemPrompt }, ...messages],
+        };
+        if (includeTools && ollamaTools && ollamaTools.length > 0) {
+          body.tools = ollamaTools;
+        }
+        return fetch(`${base}/api/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+      };
+
+      let res = await sendReq(useNativeTools);
+      // Graceful fallback for older Ollama models that don't support native `tools`
+      if (!res.ok && res.status === 400 && useNativeTools) {
+        res = await sendReq(false);
+      }
+      if (!res.ok) {
+        const errBody = await res.text().catch(() => '');
+        throw new Error(
+          `Ollama error (${res.status}): ensure Ollama is running and model "${model}" is pulled. ${errBody.slice(0, 180)}`,
+        );
+      }
+      const data = (await res.json()) as {
+        message?: {
+          content?: string;
+          tool_calls?: Array<{ function?: { name?: string; arguments?: any } }>;
+        };
+      };
+      const rawText = data?.message?.content || '';
+      const nativeCalls = (data?.message?.tool_calls || [])
+        .map((tc) => ({
+          tool: tc?.function?.name || '',
+          args:
+            typeof tc?.function?.arguments === 'string'
+              ? (() => {
+                  try {
+                    return JSON.parse(tc.function.arguments);
+                  } catch {
+                    return {};
+                  }
+                })()
+              : tc?.function?.arguments || {},
+        }))
+        .filter((c) => Boolean(c.tool));
+      const xmlCalls = parseXmlToolCalls(rawText);
+      return {
+        text: stripXmlToolCalls(rawText),
+        toolCalls: nativeCalls.length > 0 ? nativeCalls : xmlCalls,
+      };
+    }
+
+    if (provider === 'gemini') {
+      if (!cfg.geminiApiKey) {
+        throw new Error('Gemini API key is missing. Add your key in Providers settings.');
+      }
+      const model = cfg.geminiModel || 'gemini-2.5-flash';
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
+      const body: any = {
+        systemInstruction: { parts: [{ text: systemPrompt }] },
+        contents: messages.map((m) => ({
+          role: m.role === 'assistant' ? 'model' : 'user',
+          parts: [{ text: m.content }],
+        })),
+      };
+      if (useNativeTools && tools.length > 0) {
+        body.tools = [
+          {
+            functionDeclarations: tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              parameters: {
+                type: 'OBJECT',
+                properties: Object.fromEntries(
+                  Object.entries(t.parameters.properties).map(([k, v]) => [
+                    k,
+                    {
+                      type: v.type.toUpperCase(),
+                      description: v.description,
+                    },
+                  ]),
+                ),
+                required: t.parameters.required || [],
+              },
+            })),
+          },
+        ];
+      }
+
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        throw new Error(`Gemini API error (${res.status}): ${errTxt.slice(0, 220)}`);
+      }
+      const data = (await res.json()) as any;
+      const parts = data?.candidates?.[0]?.content?.parts || [];
+      const textParts = parts
+        .filter((p: any) => typeof p?.text === 'string')
+        .map((p: any) => p.text)
+        .join('\n');
+      const nativeCalls = parts
+        .filter((p: any) => p?.functionCall?.name)
+        .map((p: any) => ({
+          tool: String(p.functionCall.name),
+          args: p.functionCall.args || {},
+        }));
+      const xmlCalls = parseXmlToolCalls(textParts);
+      return {
+        text: stripXmlToolCalls(textParts),
+        toolCalls: nativeCalls.length > 0 ? nativeCalls : xmlCalls,
+      };
+    }
+
+    if (provider === 'anthropic') {
+      if (!cfg.anthropicApiKey) {
+        throw new Error('Anthropic API key is missing. Add your key in Providers settings.');
+      }
+      const model = cfg.anthropicModel || 'claude-sonnet-4-5-20250929';
+      const body: any = {
+        model,
+        max_tokens: 2048,
+        system: systemPrompt,
+        messages: messages.map((m) => ({ role: m.role, content: m.content })),
+      };
+      if (useNativeTools && tools.length > 0) {
+        body.tools = tools.map((t) => ({
+          name: t.name,
+          description: t.description,
+          input_schema: t.parameters,
+        }));
+      }
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-api-key': cfg.anthropicApiKey,
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify(body),
+      });
+      if (!res.ok) {
+        const errTxt = await res.text().catch(() => '');
+        throw new Error(`Claude API error (${res.status}): ${errTxt.slice(0, 220)}`);
+      }
+      const data = (await res.json()) as { content?: Array<any> };
+      const blocks = data?.content || [];
+      const text = blocks
+        .filter((c) => c.type === 'text')
+        .map((c) => c.text)
+        .join('\n');
+      const nativeCalls = blocks
+        .filter((c) => c.type === 'tool_use' && c.name)
+        .map((c) => ({
+          tool: String(c.name),
+          args: c.input || {},
+        }));
+      const xmlCalls = parseXmlToolCalls(text);
+      return {
+        text: stripXmlToolCalls(text),
+        toolCalls: nativeCalls.length > 0 ? nativeCalls : xmlCalls,
+      };
+    }
+
+    // OpenAI / LM Studio / OpenAI-compatible
+    const base = String(cfg.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
+    const model = cfg.openaiModel || 'gpt-4o-mini';
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (cfg.openaiApiKey) headers.Authorization = `Bearer ${cfg.openaiApiKey}`;
+
+    const body: any = {
+      model,
+      messages: [{ role: 'system', content: systemPrompt }, ...messages],
+    };
+    if (useNativeTools && tools.length > 0) {
+      body.tools = tools.map((t) => ({
+        type: 'function',
+        function: {
+          name: t.name,
+          description: t.description,
+          parameters: t.parameters,
+        },
+      }));
+    }
+
+    const res = await fetch(`${base}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const errTxt = await res.text().catch(() => '');
+      throw new Error(`OpenAI-compatible API error (${res.status}): ${errTxt.slice(0, 220)}`);
+    }
+    const data = (await res.json()) as any;
+    const msg = data?.choices?.[0]?.message || {};
+    const rawText = String(msg?.content || '');
+    const nativeCalls = (msg?.tool_calls || [])
+      .map((tc: any) => ({
+        tool: tc?.function?.name || '',
+        args:
+          typeof tc?.function?.arguments === 'string'
+            ? (() => {
+                try {
+                  return JSON.parse(tc.function.arguments);
+                } catch {
+                  return {};
+                }
+              })()
+            : tc?.function?.arguments || {},
+      }))
+      .filter((c: any) => Boolean(c.tool));
+    const xmlCalls = parseXmlToolCalls(rawText);
+    return {
+      text: stripXmlToolCalls(rawText),
+      toolCalls: nativeCalls.length > 0 ? nativeCalls : xmlCalls,
+    };
+  }
+
   async chatWithWorkspace(
-    userId: string,
+    user: User,
     workspaceId: string,
     params: {
       prompt: string;
       activePageId?: string;
+      activePageSlug?: string;
       history?: Array<{ role: string; content: string }>;
       useWorkspaceRag?: boolean;
+      allowBrowser?: boolean;
+      enableTools?: boolean;
+      browserContext?: { url?: string; title?: string; content?: string };
       config?: WedocAiConfigDto;
+      onEvent?: (ev: WedocAgentStreamEvent) => void;
     },
   ) {
-    const userSpaceIds = this.spaceMemberRepo.getUserSpaceIdsQuery(userId);
-    const spaces = await this.db
-      .selectFrom('spaces')
-      .select(['id', 'name', 'slug'])
-      .where('workspaceId', '=', workspaceId)
-      .where('deletedAt', 'is', null)
-      .where('id', 'in', userSpaceIds)
-      .execute();
+    const onEvent = params.onEvent;
+    const allowBrowser = params.allowBrowser !== false;
+    const enableTools = params.enableTools !== false;
 
+    onEvent?.({
+      type: 'status',
+      payload: { stage: 'context', message: 'Reading workspace context and active skills...' },
+    });
+
+    const spaces = await this.resolveUserSpaces(user.id, workspaceId);
     const spaceById = new Map(spaces.map((s) => [s.id, s]));
     const allowedSpaceIds = spaces.map((s) => s.id);
 
@@ -234,10 +1343,13 @@ export class WedocService {
 
     const activePage = params.activePageId
       ? pages.find((p) => p.id === params.activePageId)
-      : undefined;
+      : params.activePageSlug
+        ? pages.find((p) => p.slugId === params.activePageSlug)
+        : undefined;
+
     if (activePage) {
       contextSections.push(
-        `### Active Page: "${activePage.title || 'Untitled'}"\n${String(activePage.textContent || '').slice(0, 4000)}`,
+        `### Active Open Page: "${activePage.title || 'Untitled'}" (slugId: ${activePage.slugId}, space: ${spaceById.get(activePage.spaceId)?.slug || ''})\n${String(activePage.textContent || '').slice(0, 4200)}`,
       );
       sources.push({
         id: activePage.id,
@@ -245,6 +1357,12 @@ export class WedocService {
         slugId: activePage.slugId,
         spaceSlug: spaceById.get(activePage.spaceId)?.slug || '',
       });
+    }
+
+    if (params.browserContext?.url) {
+      contextSections.push(
+        `### Currently Open in WeDoc Live Browser: "${params.browserContext.title || params.browserContext.url}" (${params.browserContext.url})\n${String(params.browserContext.content || '').slice(0, 3200)}`,
+      );
     }
 
     if (params.useWorkspaceRag !== false) {
@@ -268,7 +1386,7 @@ export class WedocService {
 
       for (const { p } of scored) {
         contextSections.push(
-          `### Related Page: "${p.title || 'Untitled'}"\n${String(p.textContent || '').slice(0, 1500)}`,
+          `### Related Page: "${p.title || 'Untitled'}" (slugId: ${p.slugId}, space: ${spaceById.get(p.spaceId)?.slug || ''})\n${String(p.textContent || '').slice(0, 1500)}`,
         );
         sources.push({
           id: p.id,
@@ -279,130 +1397,209 @@ export class WedocService {
       }
     }
 
+    // Load active user & built-in AI skills
+    const enabledSkills: WedocAiSkill[] = this.skillsService.getEnabledSkills();
+    const promptLower = String(params.prompt || '').toLowerCase();
+    const prioritizedSkills = [...enabledSkills].sort((a, b) => {
+      const aHit = a.triggers.some((t) => promptLower.includes(t.toLowerCase())) ? 1 : 0;
+      const bHit = b.triggers.some((t) => promptLower.includes(t.toLowerCase())) ? 1 : 0;
+      return bHit - aHit;
+    });
+    const activeSkillsForPrompt = prioritizedSkills.slice(0, 6);
+
+    const availableTools = enableTools
+      ? AGENT_TOOLS.filter((t) => allowBrowser || (t.name !== 'web_search' && t.name !== 'browse_url'))
+      : [];
+
+    const spaceSummary = spaces
+      .map((s) => `- ${s.name} (slug: ${s.slug})`)
+      .join('\n');
+
+    const toolProtocolInstructions =
+      availableTools.length > 0
+        ? [
+            '\n--- WEDOC SUPERPOWER TOOLS ---',
+            'You can take real actions directly inside WeDoc and the WeDoc Live Research Browser.',
+            'Available tools:',
+            ...availableTools.map((t) => {
+              const propKeys = Object.keys(t.parameters.properties).join(', ');
+              return `- ${t.name}(${propKeys}): ${t.description}`;
+            }),
+            'You may call tools via native function calling OR by outputting one or more blocks in this exact format:',
+            '<wedoc_tool>{"tool":"tool_name","args":{...}}</wedoc_tool>',
+            'Rules:',
+            '- Whenever the user asks you to create a space, create/edit/move/delete a page, create a workspace, or research something online, EXECUTE the tool directly instead of only describing how.',
+            '- When editing an existing page, call read_page first if you do not already have its content in context, then call update_page with clean rich Markdown.',
+            '- Never invent tool results; wait for the tool result before summarizing.',
+            '- Do not use emojis in your responses or generated pages.',
+          ].join('\n')
+        : '';
+
+    const skillsInstructions =
+      activeSkillsForPrompt.length > 0
+        ? [
+            '\n--- ACTIVE AI SKILLS ---',
+            ...activeSkillsForPrompt.map(
+              (s) => `### Skill: ${s.name} [${s.category}]\n${s.instructions.slice(0, 900)}`,
+            ),
+          ].join('\n\n')
+        : '';
+
     const systemPrompt = [
-      'You are WeDoc AI, a precise, concise assistant embedded inside WeDoc.',
-      'Use the workspace context below to answer accurately and reference relevant page titles clearly.',
-      contextSections.length ? `\n--- WORKSPACE CONTEXT ---\n${contextSections.join('\n\n')}` : '',
-    ].join('\n');
+      'You are WeDoc AI, a superpowered autonomous workspace assistant and web researcher embedded natively inside WeDoc.',
+      'You can read, create, edit, move, and organize Spaces, Pages, and local Workspaces, and research live websites in the built-in browser.',
+      'Respond concisely in clean Markdown with zero emojis.',
+      spaces.length > 0 ? `\n--- WORKSPACE SPACES ---\n${spaceSummary}` : '',
+      skillsInstructions,
+      toolProtocolInstructions,
+      contextSections.length > 0
+        ? `\n--- WORKSPACE CONTEXT ---\n${contextSections.join('\n\n')}`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
 
     const cfg = params.config || {};
-    const provider = cfg.provider || 'ollama';
-    const history = (params.history || []).slice(-6);
-    let reply = '';
+    const conversation: Array<{ role: 'user' | 'assistant'; content: string }> = [
+      ...(params.history || [])
+        .slice(-6)
+        .filter((m) => m.role === 'user' || m.role === 'assistant')
+        .map((m) => ({
+          role: m.role as 'user' | 'assistant',
+          content: String(m.content || ''),
+        })),
+      { role: 'user', content: params.prompt },
+    ];
 
-    if (provider === 'ollama') {
-      const base = String(cfg.ollamaUrl || 'http://localhost:11434').replace(/\/+$/, '');
-      const model = cfg.ollamaModel || 'llama3.2';
-      const res = await fetch(`${base}/api/chat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          model,
-          stream: false,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...history,
-            { role: 'user', content: params.prompt },
-          ],
-        }),
-      });
-      if (!res.ok) throw new Error(`Ollama error (${res.status}): ensure Ollama is running and model "${model}" is pulled.`);
-      const data = (await res.json()) as { message?: { content?: string } };
-      reply = data.message?.content || '';
-    } else if (provider === 'gemini') {
-      if (!cfg.geminiApiKey) throw new Error('Enter your Google Gemini API key in Providers settings.');
-      const model = cfg.geminiModel || 'gemini-2.5-flash';
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(cfg.geminiApiKey)}`;
-      const res = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
-          contents: [
-            ...history.map((m) => ({
-              role: m.role === 'assistant' ? 'model' : 'user',
-              parts: [{ text: m.content }],
-            })),
-            { role: 'user', parts: [{ text: params.prompt }] },
-          ],
-        }),
-      });
-      if (!res.ok) throw new Error(`Gemini API error (${res.status}).`);
-      const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-      reply = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
-    } else if (provider === 'anthropic') {
-      if (!cfg.anthropicApiKey) throw new Error('Enter your Anthropic Claude API key in Providers settings.');
-      const model = cfg.anthropicModel || 'claude-sonnet-4-5-20250929';
-      const res = await fetch('https://api.anthropic.com/v1/messages', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-api-key': cfg.anthropicApiKey,
-          'anthropic-version': '2023-06-01',
+    const actions: WedocAgentActionRecord[] = [];
+    const visitedUrls: Array<{ url: string; title: string; excerpt?: string }> = [];
+    let finalReply = '';
+    const maxSteps = enableTools ? 6 : 1;
+
+    for (let step = 0; step < maxSteps; step++) {
+      onEvent?.({
+        type: 'status',
+        payload: {
+          stage: step === 0 ? 'thinking' : 'synthesizing',
+          message:
+            step === 0
+              ? 'Neural engine analyzing request...'
+              : `Synthesizing results (step ${step + 1})...`,
         },
-        body: JSON.stringify({
-          model,
-          max_tokens: 2048,
-          system: systemPrompt,
-          messages: [
-            ...history.map((m) => ({
-              role: m.role === 'assistant' ? 'assistant' : 'user',
-              content: m.content,
-            })),
-            { role: 'user', content: params.prompt },
-          ],
-        }),
       });
-      if (!res.ok) throw new Error(`Anthropic API error (${res.status}).`);
-      const data = (await res.json()) as { content?: Array<{ text?: string }> };
-      reply = (data.content || []).map((c) => c.text || '').join('');
-    } else if (provider === 'openai') {
-      const base = String(cfg.openaiBaseUrl || 'https://api.openai.com/v1').replace(/\/+$/, '');
-      if (!cfg.openaiApiKey && base.includes('openai.com')) {
-        throw new Error('Enter your OpenAI API key in Providers settings.');
+
+      const turn = await this.callProviderOnce({
+        cfg,
+        systemPrompt,
+        messages: conversation,
+        tools: availableTools,
+        useNativeTools: availableTools.length > 0,
+      });
+
+      if (!turn.toolCalls || turn.toolCalls.length === 0) {
+        finalReply = turn.text;
+        break;
       }
-      const model = cfg.openaiModel || 'gpt-4o-mini';
-      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-      if (cfg.openaiApiKey) headers.Authorization = `Bearer ${cfg.openaiApiKey}`;
-      const res = await fetch(`${base}/chat/completions`, {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({
-          model,
-          messages: [
-            { role: 'system', content: systemPrompt },
-            ...history,
-            { role: 'user', content: params.prompt },
-          ],
-        }),
+
+      // Execute requested tool calls in order
+      const stepFeedback: string[] = [];
+      for (const call of turn.toolCalls.slice(0, 4)) {
+        const actionId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        onEvent?.({
+          type: 'tool_start',
+          payload: {
+            id: actionId,
+            tool: call.tool,
+            args: call.args,
+            summary: `Running ${call.tool}...`,
+          },
+        });
+
+        const execRes = await this.executeAgentTool(user, workspaceId, call.tool, call.args, {
+          allowBrowser,
+          onEvent,
+          visitedUrls,
+        });
+
+        const record: WedocAgentActionRecord = {
+          id: actionId,
+          tool: call.tool,
+          args: call.args,
+          ok: execRes.ok,
+          summary: execRes.summary,
+          navigateTo: execRes.navigateTo,
+          mutated: execRes.mutated,
+          clientAction: execRes.clientAction,
+        };
+        actions.push(record);
+
+        onEvent?.({
+          type: 'tool_result',
+          payload: record,
+        });
+
+        stepFeedback.push(
+          `Tool "${call.tool}" (${execRes.ok ? 'OK' : 'ERROR'}): ${JSON.stringify(execRes.result).slice(0, 4500)}`,
+        );
+      }
+
+      conversation.push({
+        role: 'assistant',
+        content:
+          turn.text ||
+          turn.toolCalls
+            .map((c) => `<wedoc_tool>${JSON.stringify({ tool: c.tool, args: c.args })}</wedoc_tool>`)
+            .join('\n'),
       });
-      if (!res.ok) throw new Error(`OpenAI-compatible API error (${res.status}).`);
-      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      reply = data.choices?.[0]?.message?.content || '';
+      conversation.push({
+        role: 'user',
+        content: [
+          'Tool execution results:',
+          ...stepFeedback,
+          'Continue with the next tool if needed, or provide a clear final answer summarizing what you did and any links/citations.',
+        ].join('\n\n'),
+      });
+
+      // If this was the last allowed step, synthesize a clean fallback summary
+      if (step === maxSteps - 1) {
+        finalReply =
+          turn.text ||
+          `Completed ${actions.length} action${actions.length === 1 ? '' : 's'}:\n${actions.map((a) => `- ${a.summary}`).join('\n')}`;
+      }
     }
 
-    return { ok: true, reply, sources };
+    const resultPayload = {
+      ok: true,
+      reply: finalReply.trim() || 'Done.',
+      sources,
+      actions,
+      visitedUrls,
+      skillsUsed: activeSkillsForPrompt.map((s) => s.name),
+    };
+
+    onEvent?.({ type: 'done', payload: resultPayload });
+    return resultPayload;
   }
 
   async getLanInfo() {
     const nets = os.networkInterfaces();
-    const candidates: Array<{ ip: string; priority: number }> = [];
-    for (const [name, addrs] of Object.entries(nets)) {
-      for (const info of addrs || []) {
-        if (info.family === 'IPv4' && !info.internal) {
-          candidates.push({ ip: info.address, priority: name.startsWith('en') ? 0 : 1 });
+    let lanIp = '127.0.0.1';
+    for (const name of Object.keys(nets)) {
+      for (const net of nets[name] || []) {
+        if (net.family === 'IPv4' && !net.internal) {
+          lanIp = net.address;
+          break;
         }
       }
+      if (lanIp !== '127.0.0.1') break;
     }
-    candidates.sort((a, b) => a.priority - b.priority);
-    const ip = candidates[0]?.ip || '127.0.0.1';
     const port = Number(process.env.PORT || 3000);
-    const url = `http://${ip}:${port}`;
+    const url = `http://${lanIp}:${port}`;
     const qrDataUrl = await QRCode.toDataURL(url, {
-      width: 220,
       margin: 1,
+      width: 220,
       color: { dark: '#000000', light: '#ffffff' },
     });
-    return { ip, port, url, qrDataUrl };
+    return { ip: lanIp, port, url, qrDataUrl };
   }
 }

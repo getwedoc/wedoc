@@ -502,6 +502,71 @@
   border-color: var(--mantine-color-text);
 }
 
+/* Rock-solid smooth scrolling inside Benji Glass Panel & Browser Reader */
+.wedoc-glass-scroll {
+  flex: 1 1 0% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-y;
+  scrollbar-width: thin;
+}
+
+[data-mantine-color-scheme="light"] .wedoc-glass-scroll {
+  scrollbar-color: rgba(15, 23, 42, 0.24) transparent;
+}
+
+[data-mantine-color-scheme="dark"] .wedoc-glass-scroll {
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.wedoc-glass-scroll::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.wedoc-glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+[data-mantine-color-scheme="light"] .wedoc-glass-scroll::-webkit-scrollbar-thumb {
+  background: rgba(15, 23, 42, 0.2);
+  border-radius: 999px;
+}
+
+[data-mantine-color-scheme="light"] .wedoc-glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.36);
+}
+
+[data-mantine-color-scheme="dark"] .wedoc-glass-scroll::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.2);
+  border-radius: 999px;
+}
+
+[data-mantine-color-scheme="dark"] .wedoc-glass-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.36);
+}
+
+/* Benji Action Tool Pill inside Chat */
+.wedoc-action-pill {
+  border-radius: 11px;
+  padding: 6px 9px;
+  font-size: 12px;
+  animation: wedocMsgPop 0.18s var(--wedoc-ease-spring);
+}
+
+[data-mantine-color-scheme="light"] .wedoc-action-pill {
+  background: rgba(15, 23, 42, 0.045);
+  border: 1px solid rgba(15, 23, 42, 0.09);
+}
+
+[data-mantine-color-scheme="dark"] .wedoc-action-pill {
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
 /* Responsive mobile / narrow window adaptation */
 @media (max-width: 640px) {
   .wedoc-glass-panel {

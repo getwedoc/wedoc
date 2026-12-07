@@ -423,6 +423,7 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
+      webviewTag: true,
     },
   });
 
@@ -673,6 +674,7 @@ ipcMain.handle("wedoc:get-config", () => {
     capabilities: {
       multiWorkspace: true,
       localFolders: true,
+      embeddedBrowser: true,
     },
   };
 });
@@ -680,6 +682,14 @@ ipcMain.handle("wedoc:get-config", () => {
 ipcMain.handle("wedoc:open-local", async () => {
   await openBuiltInLocalWorkspace();
   return { ok: true };
+});
+
+ipcMain.handle("wedoc:open-external", async (_event, url) => {
+  if (typeof url === "string" && /^https?:\/\//i.test(url)) {
+    await shell.openExternal(url);
+    return { ok: true };
+  }
+  return { ok: false };
 });
 
 ipcMain.handle("wedoc:create-workspace", async (_event, payload) => {
