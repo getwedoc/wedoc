@@ -92,10 +92,10 @@ export class WedocWebResearchService {
       results.push(item);
     };
 
-    // 1. DuckDuckGo HTML search (fast, no API key required)
+    // 1. DuckDuckGo HTML search (only when HTTP 200 with real results)
     try {
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 9000);
+      const timer = setTimeout(() => controller.abort(), 5000);
       const ddgUrl = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(cleanQuery)}`;
       const res = await fetch(ddgUrl, {
         headers: {
@@ -107,9 +107,8 @@ export class WedocWebResearchService {
       });
       clearTimeout(timer);
 
-      if (res.ok) {
+      if (res.status === 200) {
         const html = await res.text();
-        // Match result blocks cleanly
         const blocks = html.split(/class="result\s+results_links/i).slice(1);
         for (const block of blocks) {
           if (results.length >= limit) break;
@@ -119,7 +118,6 @@ export class WedocWebResearchService {
           if (!linkMatch) continue;
           let href = decodeHtmlEntities(linkMatch[1]);
           if (href.startsWith('//')) href = `https:${href}`;
-          // Unwrap DuckDuckGo uddg redirect URLs
           try {
             const parsed = new URL(href, 'https://duckduckgo.com');
             const uddg = parsed.searchParams.get('uddg');
@@ -142,32 +140,98 @@ export class WedocWebResearchService {
         }
       }
     } catch {
-      // Fallback below
+      // Fall through to official open search APIs
     }
 
-    // 2. Wikipedia OpenSearch supplement/fallback (great for science, medicine, history, definitions)
+    // 2. Wikipedia Full-Text Search API (official, reliable for science, medicine, tech, history)
     if (results.length < limit) {
       try {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 6000);
-        const wikiUrl = `https://en.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(cleanQuery)}&limit=${Math.min(5, limit)}&namespace=0&format=json`;
+        const wikiUrl = `https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(cleanQuery)}&format=json&srlimit=${Math.min(5, limit)}`;
         const res = await fetch(wikiUrl, {
-          headers: { 'User-Agent': BROWSER_UA },
+          headers: { 'User-Agent': 'WeDocResearch/2.6 (https://getwedoc.github.io)' },
           signal: controller.signal,
         });
         clearTimeout(timer);
         if (res.ok) {
-          const data = (await res.json()) as [string, string[], string[], string[]];
-          const titles = data?.[1] || [];
-          const descs = data?.[2] || [];
-          const urls = data?.[3] || [];
-          for (let i = 0; i < titles.length && results.length < limit; i++) {
-            if (titles[i] && urls[i]) {
+          const data = (await res.json()) as {
+            query?: { search?: Array<{ title: string; snippet?: string }> };
+          };
+          for (const item of data?.query?.search || []) {
+            if (results.length >= limit) break;
+            if (!item.title) continue;
+            const slug = encodeURIComponent(item.title.replace(/ /g, '_'));
+            pushResult({
+              title: item.title,
+              url: `https://en.wikipedia.org/wiki/${slug}`,
+              snippet: stripTags(item.snippet || `Wikipedia article on ${item.title}`),
+              source: 'wikipedia',
+            });
+          }
+        }
+      } catch {}
+    }
+
+    // 3. OpenAlex Academic Works API (peer-reviewed research papers & open-access links)
+    if (results.length < limit) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 6000);
+        const oaUrl = `https://api.openalex.org/works?search=${encodeURIComponent(cleanQuery)}&per-page=3&select=title,doi,publication_year,primary_location`;
+        const res = await fetch(oaUrl, {
+          headers: { 'User-Agent': 'WeDocResearch/2.6 (mailto:research@getwedoc.org)' },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            results?: Array<{
+              title?: string;
+              doi?: string;
+              publication_year?: number;
+              primary_location?: { landing_page_url?: string };
+            }>;
+          };
+          for (const w of data?.results || []) {
+            if (results.length >= limit) break;
+            const url = w.primary_location?.landing_page_url || w.doi;
+            if (w.title && url && /^https?:\/\//i.test(url)) {
               pushResult({
-                title: titles[i],
-                url: urls[i],
-                snippet: descs[i] || `Wikipedia article on ${titles[i]}`,
-                source: 'wikipedia',
+                title: w.title,
+                url,
+                snippet: `Academic publication (${w.publication_year || 'n.d.'})`,
+                source: 'academic',
+              });
+            }
+          }
+        }
+      } catch {}
+    }
+
+    // 4. Hacker News Algolia Search API (live engineering, AI & web articles)
+    if (results.length < limit) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        const hnUrl = `https://hn.algolia.com/api/v1/search?query=${encodeURIComponent(cleanQuery)}&tags=story&hitsPerPage=3`;
+        const res = await fetch(hnUrl, {
+          headers: { 'User-Agent': 'WeDocResearch/2.6' },
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+        if (res.ok) {
+          const data = (await res.json()) as {
+            hits?: Array<{ title?: string; url?: string; points?: number }>;
+          };
+          for (const hit of data?.hits || []) {
+            if (results.length >= limit) break;
+            if (hit.title && hit.url && /^https?:\/\//i.test(hit.url)) {
+              pushResult({
+                title: hit.title,
+                url: hit.url,
+                snippet: `Web article (${hit.points || 0} community points)`,
+                source: 'web',
               });
             }
           }

@@ -461,7 +461,8 @@ async function handleToolCall(name, args = {}) {
       { query: args.query, maxResults: args.maxResults || 6 },
       cookie,
     );
-    return JSON.parse(res.body);
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
   }
 
   if (name === "browse_url") {
@@ -472,13 +473,15 @@ async function handleToolCall(name, args = {}) {
       { url: args.url },
       cookie,
     );
-    return JSON.parse(res.body);
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
   }
 
   if (name === "list_skills") {
     const { baseUrl, cookie } = await getLocalApiCookie();
     const res = await httpPostJson(baseUrl, "/api/wedoc/skills/list", {}, cookie);
-    return JSON.parse(res.body);
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
   }
 
   const sql = getSql();
