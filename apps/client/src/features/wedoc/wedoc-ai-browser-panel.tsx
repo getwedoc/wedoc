@@ -23,6 +23,7 @@ import {
   IconArrowLeft,
   IconArrowRight,
   IconBookmarkPlus,
+  IconCamera,
   IconCheck,
   IconExternalLink,
   IconFocus2,
@@ -38,6 +39,7 @@ import {
   BrowserBridgeCommand,
   browserFetch,
   browserSearch,
+  captureWebScreenshot,
   saveBrowserPageToWedoc,
   WebSearchResultItem,
 } from "@/features/wedoc/wedoc-api";
@@ -58,6 +60,7 @@ export interface BrowserResearchState {
   aiActive: boolean;
   aiActivityLabel: string;
   liveFrame?: string | null;
+  activityLog?: string[];
   visited: Array<{ url: string; title: string }>;
 }
 
@@ -73,13 +76,14 @@ interface WedocAiBrowserPanelProps {
   onNavigate: (url: string, title?: string) => void;
   onAskAiAboutPage: (info: { url: string; title: string; content: string }) => void;
   onSavedPage: (navigateTo: string) => void;
+  onScreenshotCaptured?: (shot: { viewUrl: string; sourceUrl: string; title: string; localPath?: string }) => void;
   onStopAi?: () => void;
   onClose: () => void;
 }
 
 function normalizeUserInputToUrlOrQuery(raw: string): { kind: "url" | "search"; value: string } {
   const trimmed = String(raw || "").trim();
-  if (!trimmed) return { kind: "url", value: "https://en.wikipedia.org" };
+  if (!trimmed) return { kind: "search", value: "" };
   if (/^https?:\/\//i.test(trimmed)) return { kind: "url", value: trimmed };
   if (/^[a-z0-9-]+(\.[a-z0-9-]+)+([/?#].*)?$/i.test(trimmed) && !trimmed.includes(" ")) {
     return { kind: "url", value: `https://${trimmed}` };
@@ -93,7 +97,7 @@ function sleep(ms: number) {
 
 export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowserPanelProps>(
   function WedocAiBrowserPanel(
-    { state, onNavigate, onAskAiAboutPage, onSavedPage, onStopAi, onClose },
+    { state, onNavigate, onAskAiAboutPage, onSavedPage, onScreenshotCaptured, onStopAi, onClose },
     ref,
   ) {
     const colorScheme = useComputedColorScheme("light");
@@ -103,13 +107,14 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     const webviewRef = useRef<any>(null);
     const webviewReadyRef = useRef(false);
 
-    const [addressInput, setAddressInput] = useState(state.url || "https://en.wikipedia.org");
+    const [addressInput, setAddressInput] = useState(state.url || "");
     const [loading, setLoading] = useState(false);
     const [canGoBack, setCanGoBack] = useState(false);
     const [canGoForward, setCanGoForward] = useState(false);
-    const [pageTitle, setPageTitle] = useState(state.title || "WeDoc Browser");
+    const [pageTitle, setPageTitle] = useState(state.title || "WeDoc Research Activity");
     const [saving, setSaving] = useState(false);
     const [savedOk, setSavedOk] = useState(false);
+    const [capturingShot, setCapturingShot] = useState(false);
     const [readerMode, setReaderMode] = useState(!hasElectronWebview);
     const [showElementTags, setShowElementTags] = useState(false);
     const [lastAiAction, setLastAiAction] = useState("");
@@ -503,7 +508,9 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
 
     const handleGo = async (e?: React.FormEvent) => {
       if (e) e.preventDefault();
+      if (!addressInput.trim()) return;
       const parsed = normalizeUserInputToUrlOrQuery(addressInput);
+      if (!parsed.value) return;
       if (parsed.kind === "url") {
         setSearchResults([]);
         onNavigate(parsed.value);
@@ -587,6 +594,36 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
         }
       } finally {
         setSaving(false);
+      }
+    };
+
+    const handleCaptureScreenshot = async () => {
+      const target = state.url || addressInput;
+      if ((!target && !state.liveFrame) || capturingShot) return;
+      setCapturingShot(true);
+      try {
+        let imageDataUrl: string | undefined = state.liveFrame || undefined;
+        if (!imageDataUrl && hasElectronWebview && !readerMode && webviewRef.current?.capturePage) {
+          try {
+            const nativeImg = await webviewRef.current.capturePage();
+            if (nativeImg?.toDataURL) imageDataUrl = nativeImg.toDataURL();
+          } catch {}
+        }
+        const res = await captureWebScreenshot({
+          imageDataUrl,
+          url: target || undefined,
+          caption: pageTitle || target || "web-screenshot",
+        });
+        if (res?.ok && res.viewUrl) {
+          onScreenshotCaptured?.({
+            viewUrl: res.viewUrl,
+            sourceUrl: res.sourceUrl || target,
+            title: pageTitle || target || "Screenshot",
+            localPath: res.localPath,
+          });
+        }
+      } finally {
+        setCapturingShot(false);
       }
     };
 
@@ -696,6 +733,20 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                   {readerMode ? "Reader" : "Live"}
                 </Button>
               )}
+              <Tooltip label="Take screenshot & save to workspace" withArrow>
+                <ActionIcon
+                  size="sm"
+                  radius="md"
+                  variant="subtle"
+                  color={isDark ? "gray" : "dark"}
+                  loading={capturingShot}
+                  disabled={!state.url && !state.liveFrame}
+                  onClick={handleCaptureScreenshot}
+                  aria-label="Take screenshot of current webpage"
+                >
+                  <IconCamera size={14} />
+                </ActionIcon>
+              </Tooltip>
               <Tooltip label="Send current live page to AI chat" withArrow>
                 <Button
                   size="compact-xs"
@@ -871,10 +922,64 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 }}
               />
             </Box>
+          ) : !state.url || state.url === "about:blank" ? (
+            /* Live AI Activity Stage (replaces static Wikipedia page until a real URL is visited!) */
+            <div
+              className="wedoc-glass-scroll"
+              style={{
+                padding: 20,
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                justifyContent: (state.activityLog?.length || 0) > 0 ? "flex-start" : "center",
+                gap: 14,
+              }}
+            >
+              <Box
+                className="wedoc-glass-card"
+                p="md"
+                style={{ width: "100%", maxWidth: 420, textAlign: "center" }}
+              >
+                <Group justify="center" mb="xs">
+                  <NeuralThinkingVisualizer
+                    active={state.aiActive}
+                    variant="thinking"
+                    dark={isDark}
+                    width={140}
+                    height={52}
+                  />
+                </Group>
+                <Text size="sm" fw={700}>
+                  {state.aiActive
+                    ? state.aiActivityLabel || "WeDoc AI Agent Working..."
+                    : "WeDoc Live Research Stage"}
+                </Text>
+                <Text size="xs" c="dimmed" mt={4} lh={1.5}>
+                  {state.aiActive
+                    ? "Live browser frames, visited sources, and extracted visuals will appear right here as the agent browses."
+                    : "Ask WeDoc AI to research any topic, take web screenshots, or type any URL above to browse directly."}
+                </Text>
+              </Box>
+
+              {state.activityLog && state.activityLog.length > 0 && (
+                <Stack gap={6} style={{ width: "100%", maxWidth: 420 }}>
+                  <Text size="xs" fw={700} tt="uppercase" c="dimmed">
+                    Live Agent Activity
+                  </Text>
+                  {state.activityLog.slice(-10).map((entry, idx) => (
+                    <Box key={idx} className="wedoc-action-pill">
+                      <Text size="xs" lh={1.45} style={{ wordBreak: "break-word" }}>
+                        {entry}
+                      </Text>
+                    </Box>
+                  ))}
+                </Stack>
+              )}
+            </div>
           ) : hasElectronWebview && !readerMode ? (
             React.createElement("webview", {
               ref: webviewRef,
-              src: state.url || "https://en.wikipedia.org",
+              src: state.url,
               partition: "persist:wedoc-browser",
               allowpopups: "true",
               style: {

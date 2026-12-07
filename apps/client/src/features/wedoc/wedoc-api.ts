@@ -400,6 +400,40 @@ export async function sendBrowserCommandResult(payload: {
   return res.data;
 }
 
+export async function downloadWebFileToWorkspace(payload: {
+  url: string;
+  fileName?: string;
+  subfolder?: string;
+}): Promise<{
+  ok: boolean;
+  fileName?: string;
+  localPath?: string;
+  viewUrl?: string;
+  sourceUrl?: string;
+  sizeBytes?: number;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/browser/download", payload);
+  return res.data;
+}
+
+export async function captureWebScreenshot(payload: {
+  imageDataUrl?: string;
+  url?: string;
+  caption?: string;
+}): Promise<{
+  ok: boolean;
+  fileName?: string;
+  localPath?: string;
+  viewUrl?: string;
+  sourceUrl?: string;
+  sizeBytes?: number;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/browser/screenshot", payload);
+  return res.data;
+}
+
 export async function saveBrowserPageToWedoc(payload: {
   url: string;
   title?: string;

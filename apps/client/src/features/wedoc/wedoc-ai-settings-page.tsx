@@ -71,6 +71,9 @@ const MCP_TOOLS = [
   { name: "browser_back", desc: "Navigates back in WeDoc's live browser history." },
   { name: "browser_inspect", desc: "Re-scans live DOM interactive elements and visible viewport text." },
   { name: "browser_extract", desc: "Extracts complete JS-rendered text, headings, and links from the active page." },
+  { name: "take_web_screenshot", desc: "Captures viewable PNG webpage screenshots into your workspace Screenshots folder." },
+  { name: "download_web_file", desc: "Downloads PDFs, images, datasets, and files straight into your workspace Downloads." },
+  { name: "extract_page_media", desc: "Extracts viewable images with source URLs and downloadable files from any webpage." },
   { name: "browse_url", desc: "Fetches and extracts readable content and links from any webpage URL." },
   { name: "list_skills", desc: "Lists active built-in and imported WeDoc AI Skills." },
 ];

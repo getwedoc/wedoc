@@ -1,4 +1,8 @@
 import { Injectable } from '@nestjs/common';
+import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
 
 export interface WebSearchResultItem {
   title: string;
@@ -17,6 +21,28 @@ export interface BrowsedPageResult {
   excerpt: string;
   links: Array<{ text: string; url: string }>;
   fetchedAt: string;
+  error?: string;
+}
+
+export interface ExtractedMediaResult {
+  ok: boolean;
+  url: string;
+  title: string;
+  images: Array<{ url: string; alt: string; sourceUrl: string }>;
+  files: Array<{ url: string; label: string; kind: string; sourceUrl: string }>;
+  error?: string;
+}
+
+export interface SavedWorkspaceMediaResult {
+  ok: boolean;
+  fileName?: string;
+  localPath?: string;
+  viewUrl?: string;
+  sourceUrl?: string;
+  sizeBytes?: number;
+  contentType?: string;
+  isImage?: boolean;
+  isPdf?: boolean;
   error?: string;
 }
 
@@ -73,6 +99,233 @@ function isSafeExternalUrl(rawUrl: string): URL | null {
 
 @Injectable()
 export class WedocWebResearchService {
+  /**
+   * Resolve the user's active local workspace Downloads directory (reads WeDoc Desktop runtime config).
+   */
+  resolveWorkspaceDownloadsDir(subfolder = ''): string {
+    let baseDir = '';
+    try {
+      const cfgPath = path.join(
+        os.homedir(),
+        'Library',
+        'Application Support',
+        'WeDoc',
+        'wedoc-runtime.json',
+      );
+      if (fs.existsSync(cfgPath)) {
+        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+        if (parsed?.workspaceDir) {
+          baseDir = path.join(parsed.workspaceDir, 'Downloads');
+        }
+      }
+    } catch {}
+    if (!baseDir) {
+      baseDir = path.join(os.homedir(), 'Documents', 'WeDoc Workspaces', 'Downloads');
+    }
+    const cleanSub = String(subfolder || '')
+      .replace(/[^a-zA-Z0-9 _-]/g, '')
+      .trim();
+    const target = cleanSub ? path.join(baseDir, cleanSub) : baseDir;
+    fs.mkdirSync(target, { recursive: true });
+    return target;
+  }
+
+  /**
+   * Resolve a safe file path inside the workspace Downloads directory for /api/wedoc/media/:filename
+   */
+  resolveMediaFilePath(fileName: string): string | null {
+    const safe = path.basename(String(fileName || ''));
+    if (!safe || safe.includes('..')) return null;
+    const roots = [
+      this.resolveWorkspaceDownloadsDir('Screenshots'),
+      this.resolveWorkspaceDownloadsDir(''),
+    ];
+    for (const dir of roots) {
+      const candidate = path.join(dir, safe);
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    }
+    return null;
+  }
+
+  saveScreenshotDataUrl(
+    dataUrlOrBase64: string,
+    caption = 'web-screenshot',
+    sourceUrl = '',
+  ): SavedWorkspaceMediaResult {
+    try {
+      const raw = String(dataUrlOrBase64 || '').trim();
+      const match = raw.match(/^data:(image\/[a-zA-Z0-9.+-]+);base64,(.+)$/);
+      const mime = match ? match[1] : 'image/jpeg';
+      const b64 = match ? match[2] : raw;
+      const buf = Buffer.from(b64, 'base64');
+      if (buf.length < 100) {
+        return { ok: false, error: 'Screenshot image data was empty.' };
+      }
+      const ext = mime.includes('png') ? 'png' : 'jpg';
+      const slug = String(caption || 'screenshot')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '')
+        .slice(0, 40) || 'screenshot';
+      const fileName = `${slug}-${Date.now()}-${crypto.randomBytes(2).toString('hex')}.${ext}`;
+      const dir = this.resolveWorkspaceDownloadsDir('Screenshots');
+      const localPath = path.join(dir, fileName);
+      fs.writeFileSync(localPath, buf);
+      return {
+        ok: true,
+        fileName,
+        localPath,
+        viewUrl: `/api/wedoc/media/${encodeURIComponent(fileName)}`,
+        sourceUrl,
+        sizeBytes: buf.length,
+        contentType: mime,
+        isImage: true,
+      };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || 'Failed to save screenshot.' };
+    }
+  }
+
+  async downloadFileToWorkspace(
+    rawUrl: string,
+    preferredName?: string,
+    subfolder = '',
+  ): Promise<SavedWorkspaceMediaResult> {
+    const parsed = isSafeExternalUrl(rawUrl);
+    if (!parsed) {
+      return { ok: false, error: 'Invalid or unsupported URL.' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45000);
+    try {
+      const res = await fetch(parsed.toString(), {
+        headers: { 'User-Agent': BROWSER_UA },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      if (!res.ok) {
+        return { ok: false, error: `Remote server returned HTTP ${res.status}.` };
+      }
+      const contentType = (res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+      const buf = Buffer.from(await res.arrayBuffer());
+
+      const urlBase = path.basename(parsed.pathname || '') || 'downloaded-file';
+      let rawName = String(preferredName || urlBase).replace(/[<>:"/\\|?*\x00-\x1F]/g, '_').trim();
+      if (!rawName || rawName === '/' || rawName === '.') rawName = `file-${Date.now()}`;
+      if (!path.extname(rawName)) {
+        if (contentType.includes('pdf')) rawName += '.pdf';
+        else if (contentType.includes('png')) rawName += '.png';
+        else if (contentType.includes('jpeg') || contentType.includes('jpg')) rawName += '.jpg';
+        else if (contentType.includes('webp')) rawName += '.webp';
+        else if (contentType.includes('csv')) rawName += '.csv';
+        else if (contentType.includes('json')) rawName += '.json';
+        else if (contentType.includes('html')) rawName += '.html';
+        else if (contentType.includes('mp4')) rawName += '.mp4';
+      }
+
+      const dir = this.resolveWorkspaceDownloadsDir(subfolder);
+      let fileName = rawName.slice(0, 120);
+      let localPath = path.join(dir, fileName);
+      if (fs.existsSync(localPath)) {
+        const ext = path.extname(fileName);
+        const stem = path.basename(fileName, ext);
+        fileName = `${stem}-${Date.now().toString().slice(-5)}${ext}`;
+        localPath = path.join(dir, fileName);
+      }
+
+      fs.writeFileSync(localPath, buf);
+      return {
+        ok: true,
+        fileName,
+        localPath,
+        viewUrl: `/api/wedoc/media/${encodeURIComponent(fileName)}`,
+        sourceUrl: res.url || parsed.toString(),
+        sizeBytes: buf.length,
+        contentType,
+        isImage: contentType.startsWith('image/'),
+        isPdf: contentType.includes('pdf') || fileName.toLowerCase().endsWith('.pdf'),
+      };
+    } catch (err: any) {
+      clearTimeout(timer);
+      return { ok: false, error: err?.message || 'Could not download file.' };
+    }
+  }
+
+  async extractPageMedia(rawUrl: string): Promise<ExtractedMediaResult> {
+    const parsed = isSafeExternalUrl(rawUrl);
+    if (!parsed) {
+      return { ok: false, url: rawUrl, title: '', images: [], files: [], error: 'Invalid URL.' };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 12000);
+    try {
+      const res = await fetch(parsed.toString(), {
+        headers: { 'User-Agent': BROWSER_UA, Accept: 'text/html,*/*' },
+        redirect: 'follow',
+        signal: controller.signal,
+      });
+      clearTimeout(timer);
+      const finalUrl = res.url || parsed.toString();
+      if (!res.ok) {
+        return { ok: false, url: finalUrl, title: '', images: [], files: [], error: `HTTP ${res.status}` };
+      }
+      const html = (await res.text()).slice(0, 650_000);
+      const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i);
+      const title = titleMatch ? stripTags(titleMatch[1]) : parsed.hostname;
+
+      const images: Array<{ url: string; alt: string; sourceUrl: string }> = [];
+      const seenImg = new Set<string>();
+      const pushImg = (src: string, alt: string) => {
+        try {
+          const abs = new URL(decodeHtmlEntities(src), finalUrl).toString();
+          if (!/^https?:\/\//i.test(abs) || seenImg.has(abs)) return;
+          if (/spacer|pixel|tracking|favicon|1x1|blank\.gif|\.svg$/i.test(abs)) return;
+          seenImg.add(abs);
+          images.push({ url: abs, alt: (alt || title).slice(0, 120), sourceUrl: finalUrl });
+        } catch {}
+      };
+
+      // og:image / twitter:image first (usually highest quality hero visual)
+      const ogImg = html.match(/<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']/i);
+      if (ogImg) pushImg(ogImg[1], title);
+
+      const imgRe = /<img[^>]+src=["']([^"']+)["'][^>]*>/gi;
+      let im: RegExpExecArray | null;
+      while ((im = imgRe.exec(html)) !== null && images.length < 12) {
+        const tag = im[0];
+        const altM = tag.match(/alt=["']([^"']*)["']/i);
+        pushImg(im[1], altM ? decodeHtmlEntities(altM[1]).trim() : title);
+      }
+
+      const files: Array<{ url: string; label: string; kind: string; sourceUrl: string }> = [];
+      const seenFile = new Set<string>();
+      const fileRe = /<a[^>]+href=["']([^"'#]+\.(?:pdf|csv|xlsx|docx|pptx|zip|mp4|webm|mp3|wav|png|jpg|jpeg|webp)(?:\?[^"']*)?)["'][^>]*>([\s\S]*?)<\/a>/gi;
+      let fm: RegExpExecArray | null;
+      while ((fm = fileRe.exec(html)) !== null && files.length < 12) {
+        try {
+          const abs = new URL(decodeHtmlEntities(fm[1]), finalUrl).toString();
+          if (seenFile.has(abs)) continue;
+          seenFile.add(abs);
+          const ext = path.extname(new URL(abs).pathname).replace('.', '').toLowerCase();
+          files.push({
+            url: abs,
+            label: stripTags(fm[2]) || path.basename(new URL(abs).pathname),
+            kind: ext || 'file',
+            sourceUrl: finalUrl,
+          });
+        } catch {}
+      }
+
+      return { ok: true, url: finalUrl, title, images, files };
+    } catch (err: any) {
+      clearTimeout(timer);
+      return { ok: false, url: rawUrl, title: '', images: [], files: [], error: err?.message || 'Failed to inspect page media.' };
+    }
+  }
+
   async webSearch(
     query: string,
     maxResults = 6,

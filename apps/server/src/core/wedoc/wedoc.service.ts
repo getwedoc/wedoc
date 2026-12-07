@@ -104,11 +104,16 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   },
   {
     name: 'delete_space',
-    description: 'Move an existing Space to Trash (recoverable).',
+    description:
+      'Move an existing Space to Trash ONLY when the user has explicitly granted permission (requires confirmDelete: true).',
     parameters: {
       type: 'object',
       properties: {
         spaceIdOrSlug: { type: 'string', description: 'Target space slug, name, or UUID.' },
+        confirmDelete: {
+          type: 'boolean',
+          description: 'Must be true ONLY if the user explicitly asked to delete this Space.',
+        },
       },
       required: ['spaceIdOrSlug'],
     },
@@ -173,7 +178,7 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   {
     name: 'update_page',
     description:
-      'Directly edit an existing WeDoc page: update its title and/or replace, append, or prepend rich Markdown content in real time.',
+      'Add to or edit an existing WeDoc page safely. ALWAYS defaults to operation: "append" so previous user writing is preserved. NEVER use "replace" unless the user explicitly asked to overwrite/clear the page (requires confirmOverwrite: true).',
     parameters: {
       type: 'object',
       properties: {
@@ -181,12 +186,16 @@ const AGENT_TOOLS: AgentToolSchema[] = [
         title: { type: 'string', description: 'Optional new page title.' },
         contentMarkdown: {
           type: 'string',
-          description: 'Markdown content to write into the page.',
+          description: 'Markdown content to append or write into the page.',
         },
         operation: {
           type: 'string',
-          description: 'How to apply contentMarkdown: replace, append, or prepend (default replace).',
-          enum: ['replace', 'append', 'prepend'],
+          description: 'How to apply contentMarkdown: append (default, safe), prepend, or replace (requires confirmOverwrite: true).',
+          enum: ['append', 'prepend', 'replace'],
+        },
+        confirmOverwrite: {
+          type: 'boolean',
+          description: 'Set true ONLY if the user explicitly asked to clear/overwrite existing content on this page.',
         },
       },
       required: ['pageIdOrSlug'],
@@ -206,11 +215,16 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   },
   {
     name: 'delete_page',
-    description: 'Move a page to Trash (soft-delete, recoverable).',
+    description:
+      'Move a page to Trash ONLY when the user has explicitly granted permission (requires confirmDelete: true).',
     parameters: {
       type: 'object',
       properties: {
         pageIdOrSlug: { type: 'string', description: 'Page slugId, UUID, or title.' },
+        confirmDelete: {
+          type: 'boolean',
+          description: 'Must be true ONLY if the user explicitly asked to delete this page.',
+        },
       },
       required: ['pageIdOrSlug'],
     },
@@ -349,6 +363,44 @@ const AGENT_TOOLS: AgentToolSchema[] = [
     description:
       'Extract complete live JavaScript-rendered text, headings, and links from the currently open browser page.',
     parameters: { type: 'object', properties: {} },
+  },
+  {
+    name: 'take_web_screenshot',
+    description:
+      'Capture a viewable PNG screenshot of any live webpage URL and save it into the user workspace Screenshots folder so it can be viewed directly in Chat or embedded in a page.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Full https:// URL to capture.' },
+        caption: { type: 'string', description: 'Short descriptive label for the screenshot.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'download_web_file',
+    description:
+      'Download any file from the internet (PDF, image, CSV, ZIP, video, audio, dataset) directly into the user active local WeDoc workspace Downloads folder.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Direct file URL to download.' },
+        fileName: { type: 'string', description: 'Optional friendly filename.' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'extract_page_media',
+    description:
+      'Extract viewable images (with alt captions and source website URLs) and downloadable files (PDFs, videos, datasets) from any webpage so you can show them directly in Chat or research.',
+    parameters: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'Webpage URL to extract viewable media from.' },
+      },
+      required: ['url'],
+    },
   },
   {
     name: 'browse_url',
@@ -806,6 +858,16 @@ export class WedocService {
       }
 
       if (toolName === 'delete_space') {
+        if (args?.confirmDelete !== true) {
+          return {
+            ok: false,
+            summary: 'Blocked space deletion — requires explicit user permission',
+            result: {
+              error:
+                'Non-destructive guard: Never delete a Space without explicit user permission. Ask the user to confirm first.',
+            },
+          };
+        }
         const space = await this.findSpace(user.id, workspaceId, args?.spaceIdOrSlug);
         if (!space) {
           return { ok: false, summary: `Space "${args?.spaceIdOrSlug}" not found`, result: { error: 'Space not found' } };
@@ -981,11 +1043,23 @@ export class WedocService {
           };
         }
         const space = await this.findSpace(user.id, workspaceId, page.spaceId);
-        const opRaw = String(args?.operation || 'replace').toLowerCase();
-        const operation =
-          opRaw === 'append' || opRaw === 'prepend' ? opRaw : 'replace';
-        const contentMd =
+        // Non-destructive protection: default to 'append' and refuse silent 'replace' on non-empty pages!
+        const opRaw = String(args?.operation || 'append').toLowerCase();
+        const hasExistingText = String(page.textContent || '').trim().length > 0;
+        let operation: 'append' | 'prepend' | 'replace' =
+          opRaw === 'prepend' ? 'prepend' : opRaw === 'replace' ? 'replace' : 'append';
+        let protectedExisting = false;
+        if (operation === 'replace' && hasExistingText && args?.confirmOverwrite !== true) {
+          operation = 'append';
+          protectedExisting = true;
+        }
+
+        let contentMd =
           args?.contentMarkdown !== undefined ? String(args.contentMarkdown) : undefined;
+        if (contentMd !== undefined && operation === 'append' && hasExistingText) {
+          contentMd = `\n\n---\n\n${contentMd}`;
+        }
+
         const updated = await this.pageService.update(
           page,
           {
@@ -999,7 +1073,9 @@ export class WedocService {
         );
         return {
           ok: true,
-          summary: `Edited page "${updated?.title || page.title}" (${operation})`,
+          summary: protectedExisting
+            ? `Appended to "${updated?.title || page.title}" (preserved existing content)`
+            : `Updated "${updated?.title || page.title}" (${operation})`,
           mutated: 'page',
           navigateTo: space ? `/s/${space.slug}/p/${page.slugId}` : undefined,
           result: {
@@ -1007,6 +1083,7 @@ export class WedocService {
             slugId: page.slugId,
             title: updated?.title || page.title,
             operation,
+            preservedExistingContent: protectedExisting || operation !== 'replace',
             spaceSlug: space?.slug || '',
           },
         };
@@ -1032,6 +1109,16 @@ export class WedocService {
       }
 
       if (toolName === 'delete_page') {
+        if (args?.confirmDelete !== true) {
+          return {
+            ok: false,
+            summary: 'Blocked page deletion — requires explicit user permission',
+            result: {
+              error:
+                'Non-destructive guard: Never delete a page without explicit user permission. Ask the user to confirm first.',
+            },
+          };
+        }
         const page = await this.findPage(user.id, workspaceId, args?.pageIdOrSlug);
         if (!page) {
           return { ok: false, summary: `Page "${args?.pageIdOrSlug}" not found`, result: { error: 'Page not found' } };
@@ -1292,6 +1379,71 @@ export class WedocService {
           result: payloadForLlm,
         };
       };
+
+      if (toolName === 'take_web_screenshot') {
+        if (!options.allowBrowser) {
+          return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
+        }
+        const rawUrl = String(args?.url || '').trim();
+        const url = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+        options.onEvent?.({ type: 'status', payload: { stage: 'capturing', message: `Taking screenshot of ${url}...` } });
+        const shot = await this.browserUseService.captureHeadlessScreenshot(url);
+        if (!shot.ok || !shot.image) {
+          return { ok: false, summary: shot.error || 'Screenshot failed', result: { error: shot.error } };
+        }
+        const saved = this.webResearchService.saveScreenshotDataUrl(
+          shot.image,
+          String(args?.caption || 'web-screenshot'),
+          url,
+        );
+        if (!saved.ok) {
+          return { ok: false, summary: saved.error || 'Could not save screenshot', result: { error: saved.error } };
+        }
+        options.onEvent?.({
+          type: 'browser_frame',
+          payload: { url, title: args?.caption || url, image: shot.image },
+        });
+        return {
+          ok: true,
+          summary: `Captured screenshot "${saved.fileName}"`,
+          result: {
+            ...saved,
+            markdownImage: `![${args?.caption || url}](${saved.viewUrl})\n*Source: [${url}](${url})*`,
+          },
+        };
+      }
+
+      if (toolName === 'download_web_file') {
+        if (!options.allowBrowser) {
+          return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
+        }
+        const rawUrl = String(args?.url || '').trim();
+        options.onEvent?.({ type: 'status', payload: { stage: 'downloading', message: `Downloading file to workspace...` } });
+        const saved = await this.webResearchService.downloadFileToWorkspace(rawUrl, args?.fileName);
+        return {
+          ok: saved.ok,
+          summary: saved.ok
+            ? `Downloaded "${saved.fileName}" to workspace Downloads`
+            : saved.error || 'Download failed',
+          result: saved,
+        };
+      }
+
+      if (toolName === 'extract_page_media') {
+        if (!options.allowBrowser) {
+          return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
+        }
+        const rawUrl = String(args?.url || '').trim();
+        options.onEvent?.({ type: 'status', payload: { stage: 'reading', message: `Extracting viewable images & media...` } });
+        const media = await this.webResearchService.extractPageMedia(rawUrl);
+        return {
+          ok: media.ok,
+          summary: media.ok
+            ? `Found ${media.images.length} images and ${media.files.length} files`
+            : media.error || 'Media extraction failed',
+          result: media,
+        };
+      }
 
       if (toolName === 'browser_navigate' || toolName === 'browse_url') {
         const rawUrl = String(args?.url || '').trim();
@@ -1731,6 +1883,9 @@ export class WedocService {
       'browser_back',
       'browser_inspect',
       'browser_extract',
+      'take_web_screenshot',
+      'download_web_file',
+      'extract_page_media',
     ]);
     const availableTools = enableTools
       ? AGENT_TOOLS.filter((t) => allowBrowser || !browserToolNames.has(t.name))
@@ -1756,7 +1911,9 @@ export class WedocService {
             '- Whenever the user asks you to create a space, create/edit/move/delete a page, create a workspace, or browse/research ANY website online, EXECUTE the tools directly instead of only describing how.',
             '- For live web browsing (browser-use mode): call browser_navigate(url) to open ANY website in the real Chromium browser, inspect the numbered [1]..[65] elements, then use browser_type(index, text, pressEnter), browser_click(index), browser_scroll(direction), and browser_extract() just like a human!',
             '- If a website displays a sign-in screen or CAPTCHA/human verification check, stop immediately and ask the user to complete it inside the WeDoc Browser panel, then continue.',
-            '- When editing an existing page, call read_page first if you do not already have its content in context, then call update_page with clean rich Markdown.',
+            '- NON-DESTRUCTIVE SAFETY: NEVER delete pages/spaces or clear/overwrite existing writing on a page without explicit user permission. Always use update_page with operation: "append" when adding new work or research to an existing page.',
+            '- RESEARCH RULES: Before browsing, state a brief plan (<=5 steps) and what "done" means. Respect hard limits (max 15 steps, max 3 searches, max 5 pages opened, max 2 retries). Stop immediately on loops, captchas, or login walls and report findings + sources + confidence. Do NOT auto-create or edit WeDoc pages during pure research unless the user explicitly asks to save.',
+            '- VIEWABLE MEDIA: You can include viewable images in Chat/research using `![caption](imageUrl)` with the source website URL, capture webpage screenshots via take_web_screenshot, extract page images/PDFs via extract_page_media, and download files to the workspace via download_web_file.',
             '- Never invent tool results; wait for the tool result before summarizing.',
             '- Do not use emojis in your responses or generated pages.',
           ].join('\n')
@@ -1801,17 +1958,21 @@ export class WedocService {
     const actions: WedocAgentActionRecord[] = [];
     const visitedUrls: Array<{ url: string; title: string; excerpt?: string }> = [];
     let finalReply = '';
-    const maxSteps = enableTools ? 10 : 1;
+    const maxSteps = enableTools ? 15 : 1;
+    let searchCount = 0;
+    let pagesOpenedCount = 0;
+    const seenToolSignatures = new Set<string>();
+    let stopReason: 'completed' | 'limit_reached' | 'loop_detected' = 'completed';
 
     for (let step = 0; step < maxSteps; step++) {
       onEvent?.({
         type: 'status',
         payload: {
-          stage: step === 0 ? 'thinking' : 'synthesizing',
+          stage: step === 0 ? 'planning' : 'writing',
           message:
             step === 0
-              ? 'Neural engine analyzing request...'
-              : `Synthesizing results (step ${step + 1})...`,
+              ? 'Planning approach...'
+              : `Writing response (step ${step + 1}/${maxSteps})...`,
         },
       });
 
@@ -1828,17 +1989,70 @@ export class WedocService {
         break;
       }
 
-      // Execute requested tool calls in order
+      // Execute requested tool calls with hard anti-loop & resource limits
       const stepFeedback: string[] = [];
+      let hardStopped = false;
       for (const call of turn.toolCalls.slice(0, 4)) {
+        const sig = `${call.tool}:${JSON.stringify(call.args || {})}`;
         const actionId = `act-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+
+        if (seenToolSignatures.has(sig)) {
+          stopReason = 'loop_detected';
+          stepFeedback.push(
+            `LOOP DETECTED: You already executed ${call.tool} with identical arguments. Stop browsing immediately and present your Stop & Report summary with current findings, sources, confidence, and what is missing.`,
+          );
+          hardStopped = true;
+          continue;
+        }
+        seenToolSignatures.add(sig);
+
+        if (call.tool === 'web_search') {
+          searchCount += 1;
+          if (searchCount > 3) {
+            stopReason = 'limit_reached';
+            stepFeedback.push(
+              'HARD LIMIT REACHED: Maximum 3 web searches per task reached. Stop searching and write your concise Stop & Report summary now.',
+            );
+            hardStopped = true;
+            continue;
+          }
+        }
+        if (call.tool === 'browser_navigate' || call.tool === 'browse_url') {
+          pagesOpenedCount += 1;
+          if (pagesOpenedCount > 5) {
+            stopReason = 'limit_reached';
+            stepFeedback.push(
+              'HARD LIMIT REACHED: Maximum 5 webpages opened per task reached. Stop opening pages and write your concise Stop & Report summary now.',
+            );
+            hardStopped = true;
+            continue;
+          }
+        }
+
+        const stageLabel =
+          call.tool === 'web_search' || call.tool === 'deep_web_research'
+            ? 'Searching web...'
+            : call.tool.startsWith('browser_') || call.tool === 'browse_url' || call.tool === 'read_page'
+              ? 'Reading page...'
+              : call.tool === 'take_web_screenshot'
+                ? 'Taking screenshot...'
+                : call.tool === 'download_web_file'
+                  ? 'Downloading file...'
+                  : call.tool === 'create_page' || call.tool === 'update_page'
+                    ? 'Writing to WeDoc...'
+                    : `Running ${call.tool}...`;
+
+        onEvent?.({
+          type: 'status',
+          payload: { stage: call.tool, message: stageLabel },
+        });
         onEvent?.({
           type: 'tool_start',
           payload: {
             id: actionId,
             tool: call.tool,
             args: call.args,
-            summary: `Running ${call.tool}...`,
+            summary: stageLabel,
           },
         });
 
@@ -1902,6 +2116,7 @@ export class WedocService {
     const resultPayload = {
       ok: true,
       reply: finalReply.trim() || 'Done.',
+      stopReason,
       sources,
       actions,
       visitedUrls,

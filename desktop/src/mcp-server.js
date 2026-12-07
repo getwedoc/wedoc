@@ -276,11 +276,13 @@ const TOOLS = [
   },
   {
     name: "delete_space",
-    description: "Move an existing Space to Trash (recoverable).",
+    description:
+      "Move an existing Space to Trash ONLY with explicit user permission (confirmDelete: true).",
     inputSchema: {
       type: "object",
       properties: {
         spaceIdOrSlug: { type: "string", description: "Space UUID, slug, or name." },
+        confirmDelete: { type: "boolean", description: "Must be true ONLY when user explicitly asked to delete." },
       },
       required: ["spaceIdOrSlug"],
     },
@@ -342,16 +344,20 @@ const TOOLS = [
   {
     name: "update_page",
     description:
-      "Directly edit an existing WeDoc page in real time: change title and/or replace, append, or prepend rich Markdown content.",
+      "Safely edit an existing WeDoc page in real time. Defaults to operation='append' so existing work is preserved. Destructive 'replace' on non-empty pages requires confirmOverwrite: true.",
     inputSchema: {
       type: "object",
       properties: {
         slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
         title: { type: "string", description: "Optional new title." },
-        contentMarkdown: { type: "string", description: "Optional Markdown content to write." },
+        contentMarkdown: { type: "string", description: "Optional Markdown content to append or write." },
         operation: {
           type: "string",
-          description: "How to apply contentMarkdown: replace, append, or prepend (default replace).",
+          description: "How to apply contentMarkdown: append (default, safe), prepend, or replace (requires confirmOverwrite: true).",
+        },
+        confirmOverwrite: {
+          type: "boolean",
+          description: "Set true ONLY if the user explicitly asked to clear/overwrite existing page content.",
         },
       },
       required: ["slugOrId"],
@@ -371,11 +377,12 @@ const TOOLS = [
   },
   {
     name: "delete_page",
-    description: "Soft-delete a page to Trash (recoverable).",
+    description: "Soft-delete a page to Trash ONLY with explicit user permission (confirmDelete: true).",
     inputSchema: {
       type: "object",
       properties: {
         slugOrId: { type: "string", description: "Page slug_id, UUID, or exact title." },
+        confirmDelete: { type: "boolean", description: "Must be true ONLY when user explicitly asked to delete." },
       },
       required: ["slugOrId"],
     },
@@ -486,6 +493,41 @@ const TOOLS = [
     inputSchema: { type: "object", properties: {} },
   },
   {
+    name: "take_web_screenshot",
+    description: "Take a PNG screenshot of any live webpage URL and save it into the workspace Screenshots folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Full https:// URL to capture." },
+        caption: { type: "string", description: "Optional descriptive filename/caption." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "download_web_file",
+    description: "Download any file from the internet (PDF, image, CSV, video, zip, etc.) straight into the active WeDoc workspace Downloads folder.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Direct URL to download." },
+        fileName: { type: "string", description: "Optional filename." },
+      },
+      required: ["url"],
+    },
+  },
+  {
+    name: "extract_page_media",
+    description: "Extract viewable images (with alt captions and source URLs) and downloadable files from any webpage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        url: { type: "string", description: "Webpage URL." },
+      },
+      required: ["url"],
+    },
+  },
+  {
     name: "browse_url",
     description: "Fetch and extract clean readable text, title, and links from any live webpage URL.",
     inputSchema: {
@@ -586,6 +628,42 @@ async function handleToolCall(name, args = {}) {
       baseUrl,
       "/api/wedoc/browser/command",
       { action: browserCmdMap[name], args: args || {} },
+      cookie,
+    );
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
+  }
+
+  if (name === "take_web_screenshot") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/screenshot",
+      { url: args.url, caption: args.caption },
+      cookie,
+    );
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
+  }
+
+  if (name === "download_web_file") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/download",
+      { url: args.url, fileName: args.fileName },
+      cookie,
+    );
+    const parsed = JSON.parse(res.body);
+    return parsed?.data ?? parsed;
+  }
+
+  if (name === "extract_page_media") {
+    const { baseUrl, cookie } = await getLocalApiCookie();
+    const res = await httpPostJson(
+      baseUrl,
+      "/api/wedoc/browser/media",
+      { url: args.url },
       cookie,
     );
     const parsed = JSON.parse(res.body);
@@ -758,6 +836,11 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "delete_space") {
+    if (args.confirmDelete !== true) {
+      throw new Error(
+        "Non-destructive guard: Refused to delete Space without explicit user permission (confirmDelete: true).",
+      );
+    }
     const { baseUrl, cookie } = await getLocalApiCookie();
     const space = await resolveSpaceRow(sql, args.spaceIdOrSlug);
     if (!space) throw new Error(`Space not found: ${args.spaceIdOrSlug}`);
@@ -807,13 +890,24 @@ async function handleToolCall(name, args = {}) {
     const { baseUrl, cookie } = await getLocalApiCookie();
     const pageRow = await resolvePageRow(sql, args.slugOrId);
     if (!pageRow) throw new Error(`Page not found: ${args.slugOrId}`);
+    const existingRows = await sql`SELECT text_content FROM pages WHERE id = ${pageRow.id} LIMIT 1`;
+    const hasExistingText = String(existingRows?.[0]?.text_content || "").trim().length > 0;
     const payload = { pageId: pageRow.id };
     if (args.title) payload.title = String(args.title);
+    let protectedExisting = false;
     if (args.contentMarkdown !== undefined) {
-      payload.content = String(args.contentMarkdown);
+      const opRaw = String(args.operation || "append").toLowerCase();
+      let operation = opRaw === "prepend" ? "prepend" : opRaw === "replace" ? "replace" : "append";
+      if (operation === "replace" && hasExistingText && args.confirmOverwrite !== true) {
+        operation = "append";
+        protectedExisting = true;
+      }
+      payload.content =
+        operation === "append" && hasExistingText
+          ? `\n\n---\n\n${String(args.contentMarkdown)}`
+          : String(args.contentMarkdown);
       payload.format = "markdown";
-      const op = String(args.operation || "replace").toLowerCase();
-      payload.operation = op === "append" || op === "prepend" ? op : "replace";
+      payload.operation = operation;
     }
     const res = await httpPostJson(baseUrl, "/api/pages/update", payload, cookie);
     if (res.status < 200 || res.status >= 300) {
@@ -821,6 +915,7 @@ async function handleToolCall(name, args = {}) {
     }
     return {
       ...JSON.parse(res.body).data,
+      preservedExistingContent: protectedExisting || payload.operation !== "replace",
       url: `${baseUrl}/s/${pageRow.space_slug}/p/${pageRow.slug_id}`,
     };
   }
@@ -849,6 +944,11 @@ async function handleToolCall(name, args = {}) {
   }
 
   if (name === "delete_page") {
+    if (args.confirmDelete !== true) {
+      throw new Error(
+        "Non-destructive guard: Refused to delete page without explicit user permission (confirmDelete: true).",
+      );
+    }
     const { baseUrl, cookie } = await getLocalApiCookie();
     const pageRow = await resolvePageRow(sql, args.slugOrId);
     if (!pageRow) throw new Error(`Page not found: ${args.slugOrId}`);

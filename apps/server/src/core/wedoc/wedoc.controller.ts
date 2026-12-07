@@ -1,6 +1,8 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Res, UseGuards } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
 import * as crypto from 'crypto';
+import * as fs from 'fs';
+import * as path from 'path';
 import { JwtAuthGuard } from '../../common/guards/jwt-auth.guard';
 import { AuthUser } from '../../common/decorators/auth-user.decorator';
 import { AuthWorkspace } from '../../common/decorators/auth-workspace.decorator';
@@ -295,6 +297,82 @@ export class WedocController {
   @Post('browser/fetch')
   async browserFetch(@Body() body: { url: string }) {
     return this.webResearchService.browseUrl(body?.url || '');
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('browser/media')
+  async browserMedia(@Body() body: { url: string }) {
+    return this.webResearchService.extractPageMedia(body?.url || '');
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('browser/download')
+  async browserDownload(
+    @Body() body: { url: string; fileName?: string; subfolder?: string },
+  ) {
+    return this.webResearchService.downloadFileToWorkspace(
+      body?.url || '',
+      body?.fileName,
+      body?.subfolder,
+    );
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('browser/screenshot')
+  async browserScreenshot(
+    @Body() body: { imageDataUrl?: string; url?: string; caption?: string },
+  ) {
+    if (body?.imageDataUrl) {
+      return this.webResearchService.saveScreenshotDataUrl(
+        body.imageDataUrl,
+        body.caption || 'web-screenshot',
+        body.url || '',
+      );
+    }
+    if (!body?.url) {
+      return { ok: false, error: 'Provide either imageDataUrl or a webpage url.' };
+    }
+    const shot = await this.browserUseService.captureHeadlessScreenshot(body.url);
+    if (!shot.ok || !shot.image) {
+      return { ok: false, error: shot.error || 'Could not capture screenshot.' };
+    }
+    return this.webResearchService.saveScreenshotDataUrl(
+      shot.image,
+      body.caption || new URL(body.url).hostname,
+      body.url,
+    );
+  }
+
+  @Get('media/:filename')
+  async serveWorkspaceMedia(
+    @Param('filename') filename: string,
+    @Res() res: FastifyReply,
+  ) {
+    const filePath = this.webResearchService.resolveMediaFilePath(filename);
+    if (!filePath) {
+      res.code(404).send({ error: 'Media file not found' });
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    const mimeMap: Record<string, string> = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.pdf': 'application/pdf',
+      '.mp4': 'video/mp4',
+      '.webm': 'video/webm',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.txt': 'text/plain; charset=utf-8',
+      '.csv': 'text/csv; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+    };
+    const contentType = mimeMap[ext] || 'application/octet-stream';
+    res.header('Content-Type', contentType);
+    res.header('Cache-Control', 'private, max-age=3600');
+    res.send(fs.createReadStream(filePath));
   }
 
   @HttpCode(HttpStatus.OK)

@@ -24,6 +24,7 @@ import {
   IconArrowUp,
   IconArrowsHorizontal,
   IconBolt,
+  IconBookmarkPlus,
   IconCheck,
   IconCopy,
   IconCpu,
@@ -47,6 +48,7 @@ import {
   fetchOllamaModels,
   loadAiConfig,
   saveAiConfig,
+  saveBrowserPageToWedoc,
   sendBrowserCommandResult,
   streamDeepWebResearch,
   streamWedocAiChat,
@@ -54,6 +56,7 @@ import {
   WedocAiConfig,
   WedocAiSkill,
 } from "@/features/wedoc/wedoc-api";
+import { WedocChatMarkdown } from "@/features/wedoc/wedoc-chat-markdown";
 import { NeuralThinkingVisualizer } from "@/features/wedoc/neural-thinking-visualizer";
 import {
   BrowserResearchState,
@@ -116,6 +119,9 @@ const MCP_TOOLS_LIST = [
   { name: "browser_back", desc: "Go back in live browser history" },
   { name: "browser_inspect", desc: "Inspect live DOM elements & text" },
   { name: "browser_extract", desc: "Extract full JS-rendered text & links" },
+  { name: "take_web_screenshot", desc: "Capture viewable webpage screenshots" },
+  { name: "download_web_file", desc: "Download web files into workspace" },
+  { name: "extract_page_media", desc: "Get viewable images & file references" },
   { name: "list_skills", desc: "Read active & imported AI Skills" },
 ];
 
@@ -174,12 +180,17 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     typeof window !== "undefined" ? window.innerWidth : 1360,
   );
   const [browserState, setBrowserState] = useState<BrowserResearchState>({
-    url: "https://en.wikipedia.org",
-    title: "WeDoc Research Browser",
+    url: "",
+    title: "WeDoc Research Activity",
     aiActive: false,
     aiActivityLabel: "",
+    liveFrame: null,
+    activityLog: [],
     visited: [],
   });
+  const [savingMsgIdx, setSavingMsgIdx] = useState<number | null>(null);
+  const [savedMsgIdx, setSavedMsgIdx] = useState<number | null>(null);
+  const stopReasonRef = useRef<"user" | "timeout" | null>(null);
   const [attachedBrowserContext, setAttachedBrowserContext] = useState<{
     url: string;
     title: string;
@@ -448,7 +459,18 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     2,
   );
 
+  const appendActivityLog = useCallback((line: string) => {
+    const clean = String(line || "").trim();
+    if (!clean) return;
+    setBrowserState((prev) => ({
+      ...prev,
+      aiActivityLabel: clean,
+      activityLog: [...(prev.activityLog || []), clean].slice(-20),
+    }));
+  }, []);
+
   const handleStop = () => {
+    stopReasonRef.current = "user";
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -457,9 +479,36 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     setBrowserState((prev) => ({
       ...prev,
       aiActive: false,
-      aiActivityLabel: "",
+      aiActivityLabel: "Stopped by you",
       liveFrame: null,
     }));
+  };
+
+  const handleApproveSaveMessage = async (msg: ChatMsg, idx: number) => {
+    if (savingMsgIdx !== null) return;
+    setSavingMsgIdx(idx);
+    try {
+      const today = new Date().toISOString().slice(0, 10);
+      const sourcesBlock =
+        msg.visitedUrls && msg.visitedUrls.length > 0
+          ? `\n\n### Sources (${today})\n${msg.visitedUrls.map((v) => `- [${v.title || v.url}](${v.url})`).join("\n")}`
+          : `\n\n*Saved from WeDoc Research on ${today}*`;
+      const firstLine = msg.content.split("\n").find((l) => l.trim().length > 3) || "Research Notes";
+      const cleanTitle = firstLine.replace(/^#+\s*/, "").replace(/\*\*/g, "").trim().slice(0, 72);
+      const res = await saveBrowserPageToWedoc({
+        url: msg.visitedUrls?.[0]?.url || "https://wedoc.local/research",
+        title: `${cleanTitle} (${today})`,
+        content: `${msg.content}${sourcesBlock}`,
+      });
+      if (res?.ok && res.page?.navigateTo) {
+        queryClient.invalidateQueries();
+        setSavedMsgIdx(idx);
+        setTimeout(() => setSavedMsgIdx(null), 2600);
+        navigate(res.page.navigateTo);
+      }
+    } finally {
+      setSavingMsgIdx(null);
+    }
   };
 
   const executeClientAction = async (
@@ -507,6 +556,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
     const controller = new AbortController();
     abortRef.current = controller;
+    stopReasonRef.current = null;
 
     // Direct WeDoc Deep Research mode (powered by cloned browser-use 1.0 core + local/BYOK models)
     if (forceDeepResearch || deepResearchMode) {
@@ -514,8 +564,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       setBrowserState((prev) => ({
         ...prev,
         aiActive: true,
-        aiActivityLabel: "Launching WeDoc Deep Research...",
+        aiActivityLabel: "Planning research (max 15 steps)...",
         liveFrame: null,
+        activityLog: ["Planning research approach..."],
       }));
       let doneHandled = false;
       try {
@@ -523,30 +574,30 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           {
             task: clean,
             startUrl: bCtx?.url || undefined,
-            maxSteps: 14,
+            maxSteps: 15,
             config: cfg,
           },
           {
             onStatus: (msg) => {
               setLiveStatusText(msg);
-              setBrowserState((prev) => ({ ...prev, aiActivityLabel: msg }));
+              appendActivityLog(msg);
             },
             onLog: (msg) => {
               setLiveStatusText(msg);
-              setBrowserState((prev) => ({ ...prev, aiActivityLabel: msg }));
+              appendActivityLog(msg);
             },
             onFrame: (frame) => {
               setBrowserState((prev) => {
-                const nextVisited =
-                  frame.url && /^https?:\/\//i.test(frame.url)
-                    ? [
-                        ...prev.visited.filter((v) => v.url !== frame.url),
-                        { url: frame.url, title: frame.title || frame.url },
-                      ].slice(-10)
-                    : prev.visited;
+                const isRealUrl = Boolean(frame.url && /^https?:\/\//i.test(frame.url));
+                const nextVisited = isRealUrl
+                  ? [
+                      ...prev.visited.filter((v) => v.url !== frame.url),
+                      { url: frame.url!, title: frame.title || frame.url! },
+                    ].slice(-10)
+                  : prev.visited;
                 return {
                   ...prev,
-                  url: frame.url || prev.url,
+                  url: isRealUrl ? frame.url! : prev.url,
                   title: frame.title || prev.title,
                   aiActive: true,
                   liveFrame: frame.image || prev.liveFrame,
@@ -586,15 +637,20 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         if (!doneHandled && !controller.signal.aborted) {
           setMessages((prev) => [
             ...prev,
-            { role: "error", content: "Deep research stream closed before finishing." },
+            {
+              role: "error",
+              content:
+                "Stopped — connection closed before the model finished. Verify your AI Provider URL & API key in Providers.",
+            },
           ]);
         }
       } catch (err: any) {
         if (err?.name === "AbortError" || controller.signal.aborted) {
-          setMessages((prev) => [
-            ...prev,
-            { role: "assistant", content: "Deep research stopped." },
-          ]);
+          const reason =
+            stopReasonRef.current === "timeout"
+              ? "Stopped — deep research timed out before finishing."
+              : "Stopped by you — you pressed Stop before deep research finished.";
+          setMessages((prev) => [...prev, { role: "assistant", content: reason }]);
         } else {
           setMessages((prev) => [
             ...prev,
@@ -603,6 +659,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         }
       } finally {
         abortRef.current = null;
+        stopReasonRef.current = null;
         setSending(false);
         setLiveStatusText("");
         setBrowserState((prev) => ({
@@ -634,7 +691,10 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         },
         {
           onStatus: (st) => {
-            if (st?.message) setLiveStatusText(st.message);
+            if (st?.message) {
+              setLiveStatusText(st.message);
+              appendActivityLog(st.message);
+            }
           },
           onBrowserCommand: (cmd) => {
             runBrowserBridgeCommand(cmd);
@@ -738,9 +798,13 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
       }
     } catch (err: any) {
       if (err?.name === "AbortError" || controller.signal.aborted) {
+        const reasonText =
+          stopReasonRef.current === "timeout"
+            ? "Stopped — request timed out before the model responded."
+            : "Stopped by you — you pressed Stop before the response finished.";
         setMessages((prev) => [
           ...prev,
-          { role: "assistant", content: "Generation stopped.", actions: [...accumulatedActions] },
+          { role: "assistant", content: reasonText, actions: [...accumulatedActions] },
         ]);
       } else {
         setMessages((prev) => [
@@ -924,6 +988,18 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 onSavedPage={(navPath) => {
                   queryClient.invalidateQueries();
                   navigate(navPath);
+                }}
+                onScreenshotCaptured={(shot) => {
+                  setMessages((prev) => [
+                    ...prev,
+                    {
+                      role: "assistant",
+                      content: `Captured screenshot and saved to workspace Downloads:\n\n![${shot.title}](${shot.viewUrl})\n\nSource: [${shot.sourceUrl}](${shot.sourceUrl})`,
+                      visitedUrls: shot.sourceUrl
+                        ? [{ url: shot.sourceUrl, title: shot.title }]
+                        : [],
+                    },
+                  ]);
                 }}
                 onStopAi={handleStop}
                 onClose={() => {
@@ -1290,36 +1366,78 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                           )}
 
                           <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
-                            <Text
-                              size="sm"
-                              style={{
-                                whiteSpace: "pre-wrap",
-                                wordBreak: "break-word",
-                                lineHeight: 1.55,
-                                flex: 1,
-                              }}
-                              c={isError ? "red" : undefined}
-                            >
-                              {m.content}
-                            </Text>
+                            <Box style={{ flex: 1, minWidth: 0 }}>
+                              {isUser || isError ? (
+                                <Text
+                                  size="sm"
+                                  style={{
+                                    whiteSpace: "pre-wrap",
+                                    wordBreak: "break-word",
+                                    lineHeight: 1.55,
+                                  }}
+                                  c={isError ? "red" : undefined}
+                                >
+                                  {m.content}
+                                </Text>
+                              ) : (
+                                <WedocChatMarkdown
+                                  content={m.content}
+                                  onOpenUrlInBrowser={(url, title) => {
+                                    setBrowserOpen(true);
+                                    setMobilePane("browser");
+                                    setBrowserState((prev) => ({
+                                      ...prev,
+                                      url,
+                                      title: title || url,
+                                    }));
+                                  }}
+                                />
+                              )}
+                            </Box>
 
                             {!isUser && !isError && i > 0 && (
-                              <Tooltip label={copiedMsgIdx === i ? "Copied" : "Copy"} withArrow>
-                                <ActionIcon
-                                  size="xs"
-                                  radius="sm"
-                                  variant="subtle"
-                                  color="gray"
-                                  onClick={() => copyMessage(m.content, i)}
-                                  aria-label="Copy response"
+                              <Group gap={2} wrap="nowrap">
+                                <Tooltip
+                                  label={
+                                    savedMsgIdx === i
+                                      ? "Saved to WeDoc"
+                                      : "Approve & save findings to WeDoc"
+                                  }
+                                  withArrow
                                 >
-                                  {copiedMsgIdx === i ? (
-                                    <IconCheck size={12} />
-                                  ) : (
-                                    <IconCopy size={12} />
-                                  )}
-                                </ActionIcon>
-                              </Tooltip>
+                                  <ActionIcon
+                                    size="xs"
+                                    radius="sm"
+                                    variant="subtle"
+                                    color="gray"
+                                    loading={savingMsgIdx === i}
+                                    onClick={() => handleApproveSaveMessage(m, i)}
+                                    aria-label="Approve and save to WeDoc"
+                                  >
+                                    {savedMsgIdx === i ? (
+                                      <IconCheck size={12} />
+                                    ) : (
+                                      <IconBookmarkPlus size={12} />
+                                    )}
+                                  </ActionIcon>
+                                </Tooltip>
+                                <Tooltip label={copiedMsgIdx === i ? "Copied" : "Copy"} withArrow>
+                                  <ActionIcon
+                                    size="xs"
+                                    radius="sm"
+                                    variant="subtle"
+                                    color="gray"
+                                    onClick={() => copyMessage(m.content, i)}
+                                    aria-label="Copy response"
+                                  >
+                                    {copiedMsgIdx === i ? (
+                                      <IconCheck size={12} />
+                                    ) : (
+                                      <IconCopy size={12} />
+                                    )}
+                                  </ActionIcon>
+                                </Tooltip>
+                              </Group>
                             )}
                           </Group>
 
@@ -1420,8 +1538,10 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                             />
                             <Box style={{ minWidth: 0 }}>
                               <Group gap={6} align="center" wrap="nowrap">
-                                <Text size="xs" fw={700}>
-                                  Thinking
+                                <Text size="xs" fw={700} truncate>
+                                  {liveStatusText
+                                    ? liveStatusText.split("...")[0].slice(0, 26)
+                                    : "Thinking"}
                                 </Text>
                                 <Badge
                                   size="xs"
@@ -1586,7 +1706,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                             leftSection={<IconPlayerStop size={13} />}
                             onClick={handleStop}
                           >
-                            Stop
+                            {liveStatusText
+                              ? `Stop · ${liveStatusText.replace(/\.+$/, "").slice(0, 18)}`
+                              : "Stop"}
                           </Button>
                         ) : (
                           <Button

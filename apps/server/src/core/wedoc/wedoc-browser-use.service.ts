@@ -179,12 +179,22 @@ export class WedocBrowserUseService {
       let stdoutBuf = '';
       let stderrBuf = '';
       let settled = false;
+      let emittedTerminal = false;
       let finalPayload: BrowserUseRunResult | null = null;
 
       const finish = (res: BrowserUseRunResult) => {
         if (settled) return;
         settled = true;
         signal?.removeEventListener('abort', onAbort);
+        // Always ensure SSE stream receives a concrete terminal error event (never silent close)
+        if (!emittedTerminal && !res.ok) {
+          emittedTerminal = true;
+          onEvent?.({
+            event: 'error',
+            error: res.error || 'Deep research stopped unexpectedly.',
+            visitedUrls: res.visitedUrls || [],
+          });
+        }
         resolve(res);
       };
 
@@ -197,7 +207,7 @@ export class WedocBrowserUseService {
             } catch {}
           }, 1500);
         } catch {}
-        finish({ ok: false, error: 'Deep research stopped by user.' });
+        finish({ ok: false, error: 'Stopped by you.' });
       };
 
       if (signal?.aborted) {
@@ -212,6 +222,9 @@ export class WedocBrowserUseService {
         try {
           const parsed = JSON.parse(trimmed) as BrowserUseStreamEvent;
           if (!parsed || typeof parsed.event !== 'string') return;
+          if (parsed.event === 'done' || parsed.event === 'error') {
+            emittedTerminal = true;
+          }
           onEvent?.(parsed);
           if (parsed.event === 'done') {
             finalPayload = {
@@ -272,8 +285,8 @@ export class WedocBrowserUseService {
             task: params.task,
             config: params.config || {},
             startUrl: params.startUrl || '',
-            maxSteps: params.maxSteps || 14,
-            timeoutSeconds: params.timeoutSeconds || 240,
+            maxSteps: Math.min(15, params.maxSteps || 12),
+            timeoutSeconds: Math.min(300, params.timeoutSeconds || 180),
             skillsContext: params.skillsContext || '',
           }),
         );
@@ -281,6 +294,45 @@ export class WedocBrowserUseService {
       } catch (err: any) {
         finish({ ok: false, error: `Failed to send research request: ${err?.message}` });
       }
+    });
+  }
+
+  async captureHeadlessScreenshot(url: string): Promise<{ ok: boolean; image?: string; error?: string }> {
+    const engineDir = this.resolveEngineDir();
+    const pythonBin = engineDir ? this.resolvePythonBin(engineDir) : null;
+    if (!engineDir || !pythonBin) {
+      return { ok: false, error: 'Headless browser engine not initialized.' };
+    }
+    const runnerPath = path.join(engineDir, 'wedoc_browser_runner.py');
+    return new Promise((resolve) => {
+      const child = spawn(pythonBin, [runnerPath, '--screenshot', url], {
+        cwd: engineDir,
+        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+      });
+      let out = '';
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        resolve({ ok: false, error: 'Screenshot capture timed out.' });
+      }, 24000);
+      child.stdout.on('data', (d) => (out += d.toString()));
+      child.on('error', (e) => {
+        clearTimeout(timer);
+        resolve({ ok: false, error: e.message });
+      });
+      child.on('close', () => {
+        clearTimeout(timer);
+        const lines = out.trim().split('\n').filter(Boolean);
+        for (let i = lines.length - 1; i >= 0; i--) {
+          try {
+            const p = JSON.parse(lines[i]);
+            if (p.event === 'screenshot') {
+              resolve({ ok: Boolean(p.ok), image: p.image, error: p.error });
+              return;
+            }
+          } catch {}
+        }
+        resolve({ ok: false, error: 'Could not capture webpage screenshot.' });
+      });
     });
   }
 }
