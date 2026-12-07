@@ -3,6 +3,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getWedocAppSupportDir } from './wedoc-paths.util';
 
 export type WedocSkillCategory =
   | 'research'
@@ -169,17 +170,10 @@ export class WedocSkillsService {
     if (process.env.WEDOC_SKILLS_PATH) {
       return process.env.WEDOC_SKILLS_PATH;
     }
-    const macSupport = path.join(
-      os.homedir(),
-      'Library',
-      'Application Support',
-      'WeDoc',
-    );
+    const appSupport = getWedocAppSupportDir();
     try {
-      if (process.platform === 'darwin') {
-        fs.mkdirSync(macSupport, { recursive: true });
-        return path.join(macSupport, 'ai-skills.json');
-      }
+      fs.mkdirSync(appSupport, { recursive: true });
+      return path.join(appSupport, 'ai-skills.json');
     } catch {}
     const fallbackDir = path.join(os.homedir(), '.wedoc');
     try {

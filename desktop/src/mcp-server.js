@@ -17,11 +17,20 @@ const path = require("path");
 const readline = require("readline");
 
 const APP_NAME = "WeDoc";
-const APP_VERSION = "2.6.5";
+const APP_VERSION = "2.6.6";
 
-const USER_DATA_DIR =
-  process.env.WEDOC_DATA_DIR ||
-  path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+function getDefaultUserDataDir() {
+  if (process.env.WEDOC_DATA_DIR) return process.env.WEDOC_DATA_DIR;
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+  }
+  if (process.platform === "win32") {
+    return path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "WeDoc");
+  }
+  return path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config"), "WeDoc");
+}
+
+const USER_DATA_DIR = getDefaultUserDataDir();
 const DESKTOP_CONFIG_PATH = path.join(USER_DATA_DIR, "config.json");
 const DEFAULT_WORKSPACES_BASE = path.join(os.homedir(), "Documents", "WeDoc Workspaces");
 
@@ -98,6 +107,10 @@ function loadPostgresDriver() {
     ),
     path.resolve(__dirname, "..", "runtime", "apps", "server", "package.json"),
     path.resolve(__dirname, "..", "..", "apps", "server", "package.json"),
+    process.env.LOCALAPPDATA
+      ? path.join(process.env.LOCALAPPDATA, "Programs", "WeDoc", "resources", "runtime", "apps", "server", "package.json")
+      : "",
+    "/opt/WeDoc/resources/runtime/apps/server/package.json",
   ].filter(Boolean);
 
   for (const pkgPath of candidates) {

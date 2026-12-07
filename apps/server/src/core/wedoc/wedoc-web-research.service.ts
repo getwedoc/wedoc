@@ -4,6 +4,7 @@ import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getActiveWedocWorkspaceDir } from './wedoc-paths.util';
 
 export interface WebSearchResultItem {
   title: string;
@@ -255,25 +256,10 @@ export class WedocWebResearchService {
    * Resolve the user's active local workspace Downloads directory (reads WeDoc Desktop runtime config).
    */
   resolveWorkspaceDownloadsDir(subfolder = ''): string {
-    let baseDir = '';
-    try {
-      const cfgPath = path.join(
-        os.homedir(),
-        'Library',
-        'Application Support',
-        'WeDoc',
-        'wedoc-runtime.json',
-      );
-      if (fs.existsSync(cfgPath)) {
-        const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
-        if (parsed?.workspaceDir) {
-          baseDir = path.join(parsed.workspaceDir, 'Downloads');
-        }
-      }
-    } catch {}
-    if (!baseDir) {
-      baseDir = path.join(os.homedir(), 'Documents', 'WeDoc Workspaces', 'Downloads');
-    }
+    const activeWorkspace = getActiveWedocWorkspaceDir();
+    const baseDir = activeWorkspace
+      ? path.join(activeWorkspace, 'Downloads')
+      : path.join(os.homedir(), 'Documents', 'WeDoc Workspaces', 'Downloads');
     const cleanSub = String(subfolder || '')
       .replace(/[^a-zA-Z0-9 _-]/g, '')
       .trim();
@@ -308,7 +294,93 @@ export class WedocWebResearchService {
     return null;
   }
 
+  private readImageDimensionsFromHeader(
+    filePath: string,
+  ): { width: number; height: number } | null {
+    try {
+      const fd = fs.openSync(filePath, 'r');
+      const buf = Buffer.alloc(65536);
+      const bytesRead = fs.readSync(fd, buf, 0, buf.length, 0);
+      fs.closeSync(fd);
+      if (bytesRead < 24) return null;
+
+      // PNG: 89 50 4E 47 0D 0A 1A 0A, IHDR width@16, height@20 (BE uint32)
+      if (
+        buf[0] === 0x89 &&
+        buf[1] === 0x50 &&
+        buf[2] === 0x4e &&
+        buf[3] === 0x47
+      ) {
+        const width = buf.readUInt32BE(16);
+        const height = buf.readUInt32BE(20);
+        if (width > 0 && height > 0) return { width, height };
+      }
+
+      // GIF: GIF87a / GIF89a, width@6, height@8 (LE uint16)
+      if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46) {
+        const width = buf.readUInt16LE(6);
+        const height = buf.readUInt16LE(8);
+        if (width > 0 && height > 0) return { width, height };
+      }
+
+      // WebP: RIFF....WEBP
+      if (
+        buf.toString('ascii', 0, 4) === 'RIFF' &&
+        buf.toString('ascii', 8, 12) === 'WEBP'
+      ) {
+        const chunk = buf.toString('ascii', 12, 16);
+        if (chunk === 'VP8X' && bytesRead >= 30) {
+          const width = 1 + (buf[24] | (buf[25] << 8) | (buf[26] << 16));
+          const height = 1 + (buf[27] | (buf[28] << 8) | (buf[29] << 16));
+          if (width > 0 && height > 0) return { width, height };
+        } else if (chunk === 'VP8 ' && bytesRead >= 30) {
+          const width = buf.readUInt16LE(26) & 0x3fff;
+          const height = buf.readUInt16LE(28) & 0x3fff;
+          if (width > 0 && height > 0) return { width, height };
+        } else if (chunk === 'VP8L' && bytesRead >= 25) {
+          const b0 = buf[21];
+          const b1 = buf[22];
+          const b2 = buf[23];
+          const b3 = buf[24];
+          const width = 1 + (((b1 & 0x3f) << 8) | b0);
+          const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+          if (width > 0 && height > 0) return { width, height };
+        }
+      }
+
+      // JPEG: FF D8 ... SOF0..SOF3 marker
+      if (buf[0] === 0xff && buf[1] === 0xd8) {
+        let offset = 2;
+        while (offset + 9 < bytesRead) {
+          if (buf[offset] !== 0xff) {
+            offset += 1;
+            continue;
+          }
+          const marker = buf[offset + 1];
+          if (marker === 0xd9 || marker === 0xda) break;
+          if (
+            marker === 0xc0 ||
+            marker === 0xc1 ||
+            marker === 0xc2 ||
+            marker === 0xc3
+          ) {
+            const height = buf.readUInt16BE(offset + 5);
+            const width = buf.readUInt16BE(offset + 7);
+            if (width > 0 && height > 0) return { width, height };
+            break;
+          }
+          const segLen = buf.readUInt16BE(offset + 2);
+          if (segLen < 2) break;
+          offset += 2 + segLen;
+        }
+      }
+    } catch {}
+    return null;
+  }
+
   getImageDimensions(filePath: string): { width: number; height: number } | null {
+    const fast = this.readImageDimensionsFromHeader(filePath);
+    if (fast) return fast;
     try {
       if (process.platform === 'darwin' && fs.existsSync('/usr/bin/sips')) {
         const out = execFileSync('/usr/bin/sips', ['-g', 'pixelWidth', '-g', 'pixelHeight', filePath], {
@@ -570,17 +642,135 @@ export class WedocWebResearchService {
         };
       }
 
-      // Non-macOS fallback: copy verified image locally so it always renders
-      fs.copyFileSync(inputPath, outPath);
-      const stat = fs.statSync(outPath);
+      // Windows native crop/resize via built-in PowerShell + System.Drawing (zero extra dependencies)
+      if (process.platform === 'win32') {
+        try {
+          const ratioMap: Record<string, number> = {
+            '16:9': 16 / 9,
+            '4:3': 4 / 3,
+            '3:2': 3 / 2,
+            '1:1': 1,
+            '2:1': 2,
+            '9:16': 9 / 16,
+            '3:4': 3 / 4,
+          };
+          const targetRatio = params.aspectRatio
+            ? ratioMap[String(params.aspectRatio).trim()] || 0
+            : 0;
+          let maxW = 0;
+          if (params.fitWidth === 'full') maxW = 1200;
+          else if (params.fitWidth === 'medium') maxW = 760;
+          else if (params.fitWidth === 'compact') maxW = 480;
+          else if (typeof params.fitWidth === 'number' && params.fitWidth >= 200) {
+            maxW = Math.min(1800, Math.round(params.fitWidth));
+          }
+          const c = params.crop;
+          const hasCrop = Boolean(
+            c &&
+              (c.xPct !== undefined ||
+                c.yPct !== undefined ||
+                c.widthPct !== undefined ||
+                c.heightPct !== undefined),
+          );
+          const xPct = hasCrop ? Math.max(0, Math.min(95, Number(c?.xPct ?? 0))) : 0;
+          const yPct = hasCrop ? Math.max(0, Math.min(95, Number(c?.yPct ?? 0))) : 0;
+          const wPct = hasCrop
+            ? Math.max(5, Math.min(100 - xPct, Number(c?.widthPct ?? 100 - xPct)))
+            : 100;
+          const hPct = hasCrop
+            ? Math.max(5, Math.min(100 - yPct, Number(c?.heightPct ?? 100 - yPct)))
+            : 100;
+
+          const psScript = [
+            'Add-Type -AssemblyName System.Drawing;',
+            '$img = [System.Drawing.Image]::FromFile($env:WEDOC_IN);',
+            '$w = $img.Width; $h = $img.Height;',
+            '$x = [int][Math]::Round(($env:WEDOC_XP / 100.0) * $w);',
+            '$y = [int][Math]::Round(($env:WEDOC_YP / 100.0) * $h);',
+            '$cw = [int][Math]::Max(16, [Math]::Round(($env:WEDOC_WP / 100.0) * $w));',
+            '$ch = [int][Math]::Max(16, [Math]::Round(($env:WEDOC_HP / 100.0) * $h));',
+            'if ($x + $cw -gt $w) { $cw = $w - $x };',
+            'if ($y + $ch -gt $h) { $ch = $h - $y };',
+            '$tr = [double]$env:WEDOC_RATIO;',
+            'if ($tr -gt 0) {',
+            '  $cr = $cw / [double]$ch;',
+            '  if ($cr -gt ($tr * 1.01)) { $nw = [int][Math]::Max(16, [Math]::Round($ch * $tr)); $x += [int][Math]::Floor(($cw - $nw) / 2); $cw = $nw }',
+            '  elseif ($cr -lt ($tr * 0.99)) { $nh = [int][Math]::Max(16, [Math]::Round($cw / $tr)); $y += [int][Math]::Floor(($ch - $nh) / 2); $ch = $nh }',
+            '}',
+            '$dw = $cw; $dh = $ch; $mw = [int]$env:WEDOC_MAXW;',
+            'if ($mw -gt 0 -and $dw -gt $mw) { $dh = [int][Math]::Max(16, [Math]::Round($dh * ($mw / [double]$dw))); $dw = $mw }',
+            '$bmp = New-Object System.Drawing.Bitmap($dw, $dh);',
+            '$g = [System.Drawing.Graphics]::FromImage($bmp);',
+            '$g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic;',
+            '$g.DrawImage($img, (New-Object System.Drawing.Rectangle(0,0,$dw,$dh)), (New-Object System.Drawing.Rectangle($x,$y,$cw,$ch)), [System.Drawing.GraphicsUnit]::Pixel);',
+            '$bmp.Save($env:WEDOC_OUT, [System.Drawing.Imaging.ImageFormat]::Png);',
+            '$g.Dispose(); $bmp.Dispose(); $img.Dispose();',
+          ].join(' ');
+
+          execFileSync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', psScript],
+            {
+              timeout: 15000,
+              stdio: 'ignore',
+              windowsHide: true,
+              env: {
+                ...process.env,
+                WEDOC_IN: inputPath,
+                WEDOC_OUT: outPath,
+                WEDOC_XP: String(xPct),
+                WEDOC_YP: String(yPct),
+                WEDOC_WP: String(wPct),
+                WEDOC_HP: String(hPct),
+                WEDOC_RATIO: String(targetRatio),
+                WEDOC_MAXW: String(maxW),
+              },
+            },
+          );
+          if (fs.existsSync(outPath) && fs.statSync(outPath).size > 100) {
+            const finalDims = this.getImageDimensions(outPath);
+            const stat = fs.statSync(outPath);
+            return {
+              ok: true,
+              fileName: outFileName,
+              localPath: outPath,
+              viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+              sourceUrl,
+              sizeBytes: stat.size,
+              width: finalDims?.width,
+              height: finalDims?.height,
+              contentType: 'image/png',
+              isImage: true,
+            };
+          }
+        } catch {}
+      }
+
+      // Linux / universal fallback: preserve original extension so MIME matches if no native cropper ran
+      const origExt = path.extname(inputPath).toLowerCase() || '.png';
+      const fallbackName =
+        origExt === '.png' ? outFileName : outFileName.replace(/\.png$/i, origExt);
+      const fallbackPath = path.join(outDir, fallbackName);
+      fs.copyFileSync(inputPath, fallbackPath);
+      const finalDims = this.getImageDimensions(fallbackPath);
+      const stat = fs.statSync(fallbackPath);
+      const mimeByExt: Record<string, string> = {
+        '.png': 'image/png',
+        '.jpg': 'image/jpeg',
+        '.jpeg': 'image/jpeg',
+        '.webp': 'image/webp',
+        '.gif': 'image/gif',
+      };
       return {
         ok: true,
-        fileName: outFileName,
-        localPath: outPath,
-        viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+        fileName: fallbackName,
+        localPath: fallbackPath,
+        viewUrl: `/api/wedoc/media/${encodeURIComponent(fallbackName)}`,
         sourceUrl,
         sizeBytes: stat.size,
-        contentType: 'image/png',
+        width: finalDims?.width,
+        height: finalDims?.height,
+        contentType: mimeByExt[origExt] || 'image/png',
         isImage: true,
       };
     } catch (err: any) {

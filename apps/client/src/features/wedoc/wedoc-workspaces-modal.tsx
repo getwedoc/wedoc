@@ -238,7 +238,7 @@ export function WedocWorkspacesModal({
                   : "Web Browser Session"}
               </Text>
               <Text size="xs" c="dimmed">
-                Local multi-workspace creation and macOS Finder folders require WeDoc Desktop v2.6.2 or newer. Install the latest desktop release from GitHub to create unlimited offline workspaces automatically saved to your local folders.
+                Local multi-workspace creation and local folders require WeDoc Desktop v2.6.2 or newer. Install the latest desktop release from GitHub to create unlimited offline workspaces automatically saved to your local folders.
               </Text>
               <Group gap="xs" mt={4}>
                 <Button
@@ -375,7 +375,7 @@ export function WedocWorkspacesModal({
                             disabled={!supportsMultiWorkspace}
                             onClick={() => handleRevealFolder(ws.folder)}
                           >
-                            Finder
+                            Folder
                           </Button>
                           {!isActive && (
                             <Button

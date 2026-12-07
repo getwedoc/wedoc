@@ -6,7 +6,7 @@ const net = require("net");
 const os = require("os");
 const path = require("path");
 
-function findFreePort(preferredPort) {
+function findFreePort(preferredPort, host = "127.0.0.1") {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.unref();
@@ -14,12 +14,12 @@ function findFreePort(preferredPort) {
       const fallback = net.createServer();
       fallback.unref();
       fallback.on("error", reject);
-      fallback.listen(0, "127.0.0.1", () => {
+      fallback.listen(0, host, () => {
         const { port } = fallback.address();
         fallback.close(() => resolve(port));
       });
     });
-    server.listen(preferredPort, "127.0.0.1", () => {
+    server.listen(preferredPort, host, () => {
       const { port } = server.address();
       server.close(() => resolve(port));
     });
@@ -75,10 +75,46 @@ function waitForHealth(port, timeoutMs = 90000, getLogs = () => "") {
   });
 }
 
+function getDefaultAppSupportDir() {
+  if (process.env.WEDOC_DATA_DIR) {
+    return process.env.WEDOC_DATA_DIR;
+  }
+  if (process.platform === "darwin") {
+    return path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+  }
+  if (process.platform === "win32") {
+    const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+    return path.join(appData, "WeDoc");
+  }
+  const xdgConfig = process.env.XDG_CONFIG_HOME || path.join(os.homedir(), ".config");
+  return path.join(xdgConfig, "WeDoc");
+}
+
+function getPlatformBinKeys() {
+  const arch = process.arch;
+  if (process.platform === "darwin") {
+    return {
+      binFolderKeys: [`mac-${arch}`, `darwin-${arch}`],
+      pgPkgName: `@embedded-postgres/darwin-${arch}`,
+    };
+  }
+  if (process.platform === "win32") {
+    return {
+      binFolderKeys: [`win-${arch}`, `windows-${arch}`],
+      pgPkgName: `@embedded-postgres/windows-${arch}`,
+    };
+  }
+  return {
+    binFolderKeys: [`linux-${arch}`],
+    pgPkgName: `@embedded-postgres/linux-${arch}`,
+  };
+}
+
 function runCommandSyncStyle(bin, args, options = {}) {
   return new Promise((resolve, reject) => {
     const proc = spawn(bin, args, {
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
       ...options,
     });
     let stdout = "";
@@ -105,9 +141,7 @@ function isPidAlive(pid) {
 
 class EmbeddedWedocRuntime {
   constructor(options = {}) {
-    this.appSupportDir =
-      options.appSupportDir ||
-      path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+    this.appSupportDir = options.appSupportDir || getDefaultAppSupportDir();
     this.workspaceDir =
       options.workspaceDir ||
       options.userDataDir ||
@@ -119,9 +153,9 @@ class EmbeddedWedocRuntime {
       : path.join(this.workspaceDir, ".wedoc-data");
     this.resourcesPath = options.resourcesPath || process.resourcesPath || "";
     this.isPackaged = Boolean(options.isPackaged);
-    this.preferredHttpPort = options.httpPort || 4747;
-    this.preferredPgPort = options.pgPort || 54329;
-    this.preferredRedisPort = options.redisPort || 63799;
+    this.preferredHttpPort = options.httpPort ?? 4747;
+    this.preferredPgPort = options.pgPort ?? 54329;
+    this.preferredRedisPort = options.redisPort ?? 63799;
 
     this.pgProc = null;
     this.redisProc = null;
@@ -158,7 +192,8 @@ class EmbeddedWedocRuntime {
   }
 
   resolveRuntimePaths() {
-    const archKey = `darwin-${process.arch}`;
+    const { binFolderKeys, pgPkgName } = getPlatformBinKeys();
+    const exe = process.platform === "win32" ? ".exe" : "";
     const devDesktopRoot = path.resolve(__dirname, "..");
     const devRepoRoot = path.resolve(__dirname, "..", "..");
 
@@ -184,37 +219,42 @@ class EmbeddedWedocRuntime {
 
     // 2. Redis binary
     const redisCandidates = [
-      this.resourcesPath ? path.join(this.resourcesPath, "runtime-bins", "redis-server") : "",
-      path.join(devDesktopRoot, "runtime-bins", archKey, "redis-server"),
-      path.join(devDesktopRoot, "runtime-bins", "redis-server"),
+      this.resourcesPath ? path.join(this.resourcesPath, "runtime-bins", `redis-server${exe}`) : "",
+      this.resourcesPath ? path.join(this.resourcesPath, "runtime-bins", "redis", `redis-server${exe}`) : "",
+      ...binFolderKeys.flatMap((key) => [
+        path.join(devDesktopRoot, "runtime-bins", key, `redis-server${exe}`),
+        path.join(devDesktopRoot, "runtime-bins", key, "redis", `redis-server${exe}`),
+      ]),
+      path.join(devDesktopRoot, "runtime-bins", `redis-server${exe}`),
     ].filter(Boolean);
 
     let redisBin = redisCandidates.find((p) => fs.existsSync(p));
     if (!redisBin) {
-      throw new Error(`Embedded Redis binary not found for ${archKey}.`);
+      throw new Error(`Embedded Redis binary not found for ${process.platform}-${process.arch}.`);
     }
 
     // 3. Embedded Postgres native directory (contains bin/, lib/, share/)
+    const pgExeName = `postgres${exe}`;
     const pgNativeCandidates = [
       this.resourcesPath ? path.join(this.resourcesPath, "runtime-bins", "postgres") : "",
-      path.join(devDesktopRoot, "runtime-bins", archKey, "postgres"),
-      path.join(devDesktopRoot, "node_modules", `@embedded-postgres/${archKey}`, "native"),
+      ...binFolderKeys.map((key) => path.join(devDesktopRoot, "runtime-bins", key, "postgres")),
+      path.join(devDesktopRoot, "node_modules", pgPkgName, "native"),
     ].filter(Boolean);
 
     let pgNativeDir = pgNativeCandidates.find((p) =>
-      fs.existsSync(path.join(p, "bin", "postgres")),
+      fs.existsSync(path.join(p, "bin", pgExeName)),
     );
     if (!pgNativeDir) {
       try {
-        const pkgPath = require.resolve(`@embedded-postgres/${archKey}/package.json`);
+        const pkgPath = require.resolve(`${pgPkgName}/package.json`);
         const resolved = path.join(path.dirname(pkgPath), "native");
-        if (fs.existsSync(path.join(resolved, "bin", "postgres"))) {
+        if (fs.existsSync(path.join(resolved, "bin", pgExeName))) {
           pgNativeDir = resolved;
         }
       } catch {}
     }
     if (!pgNativeDir) {
-      throw new Error(`Embedded PostgreSQL binaries not found for ${archKey}.`);
+      throw new Error(`Embedded PostgreSQL binaries not found for ${process.platform}-${process.arch}.`);
     }
 
     return {
@@ -222,9 +262,11 @@ class EmbeddedWedocRuntime {
       serverDir: path.join(runtimeRoot, "apps", "server"),
       serverMain: path.join(runtimeRoot, "apps", "server", "dist", "main.js"),
       redisBin,
+      redisDir: path.dirname(redisBin),
       pgNativeDir,
       pgBinDir: path.join(pgNativeDir, "bin"),
       pgLibDir: path.join(pgNativeDir, "lib"),
+      exe,
     };
   }
 
@@ -299,22 +341,33 @@ class EmbeddedWedocRuntime {
 
     this.installMcpBridgeScript();
 
-    const pgPort = await findFreePort(this.preferredPgPort);
-    const redisPort = await findFreePort(this.preferredRedisPort);
-    const httpPort = await findFreePort(this.preferredHttpPort);
+    const pgPort = await findFreePort(this.preferredPgPort, "127.0.0.1");
+    const redisPort = await findFreePort(this.preferredRedisPort, "127.0.0.1");
+    const httpPort = await findFreePort(this.preferredHttpPort, "0.0.0.0");
 
-    const pgEnv = {
-      ...process.env,
-      DYLD_LIBRARY_PATH: `${paths.pgLibDir}${process.env.DYLD_LIBRARY_PATH ? `:${process.env.DYLD_LIBRARY_PATH}` : ""}`,
-      LC_ALL: "C",
-    };
+    const pgEnv = { ...process.env };
+    if (process.platform === "darwin") {
+      pgEnv.DYLD_LIBRARY_PATH = `${paths.pgLibDir}${process.env.DYLD_LIBRARY_PATH ? `:${process.env.DYLD_LIBRARY_PATH}` : ""}`;
+      pgEnv.LC_ALL = "C";
+    } else if (process.platform === "linux") {
+      pgEnv.LD_LIBRARY_PATH = `${paths.pgLibDir}${process.env.LD_LIBRARY_PATH ? `:${process.env.LD_LIBRARY_PATH}` : ""}`;
+      pgEnv.LC_ALL = "C";
+    } else if (process.platform === "win32") {
+      pgEnv.PATH = `${paths.pgBinDir};${paths.pgLibDir};${process.env.PATH || ""}`;
+    }
+
+    // Save paths for clean shutdown on Windows (pg_ctl.exe)
+    this._pgDataDir = pgDataDir;
+    this._pgBinDir = paths.pgBinDir;
+    this._pgEnv = pgEnv;
+    this._exe = paths.exe;
 
     // 1. Initialize PostgreSQL data directory if first boot
     const pgVersionFile = path.join(pgDataDir, "PG_VERSION");
     if (!fs.existsSync(pgVersionFile)) {
       onProgress({ progress: 24, message: "Initializing local PostgreSQL database..." });
       await runCommandSyncStyle(
-        path.join(paths.pgBinDir, "initdb"),
+        path.join(paths.pgBinDir, `initdb${paths.exe}`),
         [
           "-D",
           pgDataDir,
@@ -343,25 +396,26 @@ class EmbeddedWedocRuntime {
 
     // 2. Start PostgreSQL
     onProgress({ progress: 38, message: "Starting local PostgreSQL database..." });
+    const pgArgs = [
+      "-D",
+      pgDataDir,
+      "-h",
+      "127.0.0.1",
+      "-p",
+      String(pgPort),
+      ...(process.platform === "win32" ? [] : ["-k", pgSocketDir]),
+      "-c",
+      "max_connections=60",
+      "-c",
+      "shared_buffers=64MB",
+    ];
     this.pgProc = spawn(
-      path.join(paths.pgBinDir, "postgres"),
-      [
-        "-D",
-        pgDataDir,
-        "-h",
-        "127.0.0.1",
-        "-p",
-        String(pgPort),
-        "-k",
-        pgSocketDir,
-        "-c",
-        "max_connections=60",
-        "-c",
-        "shared_buffers=64MB",
-      ],
+      path.join(paths.pgBinDir, `postgres${paths.exe}`),
+      pgArgs,
       {
         env: pgEnv,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       },
     );
     this.pgProc.stdout?.on("data", (d) => this._pushLog("pg", d));
@@ -392,6 +446,14 @@ class EmbeddedWedocRuntime {
 
     // 3. Start Embedded Redis
     onProgress({ progress: 54, message: "Starting local Redis collaboration cache..." });
+    const redisEnv = { ...process.env };
+    if (process.platform === "win32") {
+      redisEnv.PATH = `${paths.redisDir};${process.env.PATH || ""}`;
+    }
+    const redisDirArg =
+      process.platform === "win32"
+        ? redisDataDir.replace(/\\/g, "/")
+        : redisDataDir;
     this.redisProc = spawn(
       paths.redisBin,
       [
@@ -400,7 +462,7 @@ class EmbeddedWedocRuntime {
         "--port",
         String(redisPort),
         "--dir",
-        redisDataDir,
+        redisDirArg,
         "--save",
         "60",
         "1",
@@ -414,7 +476,10 @@ class EmbeddedWedocRuntime {
         "warning",
       ],
       {
+        cwd: paths.redisDir,
+        env: redisEnv,
         stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
       },
     );
     this.redisProc.stdout?.on("data", (d) => this._pushLog("redis", d));
@@ -467,6 +532,8 @@ class EmbeddedWedocRuntime {
       REDIS_URL: redisUrl,
       STORAGE_DRIVER: "local",
       WEDOC_STORAGE_PATH: storageDir,
+      WEDOC_APP_SUPPORT_DIR: this.appSupportDir,
+      WEDOC_WORKSPACE_DIR: this.workspaceDir,
       DISABLE_TELEMETRY: "true",
       FILE_UPLOAD_SIZE_LIMIT: "unlimited",
       FILE_IMPORT_SIZE_LIMIT: "unlimited",
@@ -476,6 +543,7 @@ class EmbeddedWedocRuntime {
       cwd: paths.serverDir,
       env: serverEnv,
       stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
     });
     this.serverProc.stdout?.on("data", (d) => this._pushLog("server", d));
     this.serverProc.stderr?.on("data", (d) => this._pushLog("server", d));
@@ -685,10 +753,25 @@ class EmbeddedWedocRuntime {
     this.serverProc = null;
     await this._terminateProc(this.redisProc, "SIGTERM", 3500);
     this.redisProc = null;
-    // SIGINT performs PostgreSQL fast shutdown cleanly
+    // Clean PostgreSQL fast shutdown: use pg_ctl on Windows (where SIGINT hard-kills) and SIGINT on POSIX
+    if (
+      process.platform === "win32" &&
+      this.pgProc &&
+      this._pgBinDir &&
+      this._pgDataDir
+    ) {
+      const pgCtl = path.join(this._pgBinDir, `pg_ctl${this._exe || ".exe"}`);
+      if (fs.existsSync(pgCtl)) {
+        await runCommandSyncStyle(
+          pgCtl,
+          ["-D", this._pgDataDir, "-m", "fast", "stop"],
+          { env: this._pgEnv },
+        ).catch(() => {});
+      }
+    }
     await this._terminateProc(this.pgProc, "SIGINT", 5000);
     this.pgProc = null;
   }
 }
 
-module.exports = { EmbeddedWedocRuntime };
+module.exports = { EmbeddedWedocRuntime, getDefaultAppSupportDir };

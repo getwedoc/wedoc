@@ -3,6 +3,7 @@ import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { getWedocAppSupportDir } from './wedoc-paths.util';
 import { WedocAiConfigDto } from './wedoc.service';
 
 export interface BrowserUseStreamEvent {
@@ -23,14 +24,16 @@ export interface BrowserUseRunResult {
 @Injectable()
 export class WedocBrowserUseService {
   private resolveEngineDir(): string | null {
+    const appSupport = getWedocAppSupportDir();
+    const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
     const candidates = [
       process.env.WEDOC_BROWSER_USE_DIR || '',
       path.resolve(process.cwd(), '..', '..', 'packages', 'wedoc-browser-use'),
       path.resolve(process.cwd(), 'packages', 'wedoc-browser-use'),
       path.resolve(__dirname, '..', '..', '..', '..', '..', 'packages', 'wedoc-browser-use'),
+      resourcesPath ? path.join(resourcesPath, 'wedoc-browser-use') : '',
       '/Applications/WeDoc.app/Contents/Resources/wedoc-browser-use',
-      path.join(os.homedir(), 'Library', 'Application Support', 'WeDoc', 'wedoc-browser-use'),
-      '/Users/siyabonga/.gemini/antigravity/scratch/wedoc/packages/wedoc-browser-use',
+      path.join(appSupport, 'wedoc-browser-use'),
     ].filter(Boolean);
 
     for (const dir of candidates) {
@@ -42,21 +45,18 @@ export class WedocBrowserUseService {
   }
 
   private resolvePythonBin(engineDir: string): string | null {
-    const candidates = [
-      path.join(engineDir, '.venv', 'bin', 'python3'),
-      path.join(engineDir, '.venv', 'bin', 'python'),
-      path.join(
-        os.homedir(),
-        'Library',
-        'Application Support',
-        'WeDoc',
-        'wedoc-browser-use',
-        '.venv',
-        'bin',
-        'python3',
-      ),
-      '/Users/siyabonga/.gemini/antigravity/scratch/wedoc/packages/wedoc-browser-use/.venv/bin/python3',
-    ];
+    const appSupport = getWedocAppSupportDir();
+    const candidates =
+      process.platform === 'win32'
+        ? [
+            path.join(engineDir, '.venv', 'Scripts', 'python.exe'),
+            path.join(appSupport, 'wedoc-browser-use', '.venv', 'Scripts', 'python.exe'),
+          ]
+        : [
+            path.join(engineDir, '.venv', 'bin', 'python3'),
+            path.join(engineDir, '.venv', 'bin', 'python'),
+            path.join(appSupport, 'wedoc-browser-use', '.venv', 'bin', 'python3'),
+          ];
     for (const py of candidates) {
       if (fs.existsSync(py)) return py;
     }

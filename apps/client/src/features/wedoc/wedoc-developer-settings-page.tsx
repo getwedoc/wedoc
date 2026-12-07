@@ -69,7 +69,7 @@ export default function WedocDeveloperSettingsPage() {
   const handleRevealFinder = async () => {
     if (desktop && typeof desktop.revealWorkspaceFolder === "function") {
       await desktop.revealWorkspaceFolder();
-      flashNotice("Opened local workspace folder in Finder.");
+      flashNotice("Opened local workspace folder.");
     } else {
       window.dispatchEvent(new Event("wedoc:open-workspaces"));
     }
@@ -100,7 +100,7 @@ export default function WedocDeveloperSettingsPage() {
               Developer &amp; Docker (Optional)
             </Title>
             <Badge variant="outline" size="md">
-              WeDoc v2.6.3
+              WeDoc v2.6.6
             </Badge>
           </Group>
           <Text size="sm" c="dimmed" mt={6}>
@@ -133,8 +133,8 @@ export default function WedocDeveloperSettingsPage() {
             ) : (
               <Text size="xs" c="dimmed">
                 {desktop
-                  ? `You are running WeDoc Desktop v${desktopInfo?.version || "1.0.0"} connected to a server. Install WeDoc Desktop v2.6.2+ to unlock local zero-Docker workspaces and Finder folder management.`
-                  : "You are viewing WeDoc in a browser. Install WeDoc Desktop v2.6.2+ to create offline local workspaces saved directly in your Mac folders."}
+                  ? `You are running WeDoc Desktop v${desktopInfo?.version || "1.0.0"} connected to a server. Install WeDoc Desktop v2.6.2+ to unlock local zero-Docker workspaces and local folder management.`
+                  : "You are viewing WeDoc in a browser. Install WeDoc Desktop v2.6.2+ to create offline local workspaces saved directly in your local folders."}
               </Text>
             )}
 
@@ -146,7 +146,7 @@ export default function WedocDeveloperSettingsPage() {
                 Choose Local Folder
               </Button>
               <Button size="xs" variant="default" onClick={handleRevealFinder}>
-                Reveal in Finder
+                Open Folder
               </Button>
               <Button size="xs" variant="default" onClick={handleConnectServer}>
                 Connect Docker / Remote Server

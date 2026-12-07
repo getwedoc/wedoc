@@ -3,13 +3,20 @@
   "version": "2.6.6",
   "description": "WeDoc Desktop — Unified Offline & LAN Collaborative Knowledge Base, Knowledge Graph & Local AI + MCP",
   "main": "src/main.js",
-  "author": "WeDoc",
+  "author": "LugalSiya.dev",
+  "homepage": "https://getwedoc.github.io/",
   "license": "AGPL-3.0-only",
   "scripts": {
     "start": "electron .",
+    "prepare:runtime": "node scripts/prepare-runtime.js",
+    "smoke:runtime": "node scripts/smoke-test-runtime.js",
     "dist:mac": "electron-builder --mac",
     "dist:mac:x64": "electron-builder --mac --x64",
     "dist:mac:arm64": "electron-builder --mac --arm64",
+    "dist:win": "electron-builder --win --x64",
+    "dist:win:appx": "electron-builder --win appx --x64",
+    "dist:win:nsis": "electron-builder --win nsis --x64",
+    "dist:linux": "electron-builder --linux --x64",
     "publish:mac": "electron-builder --mac --publish always"
   },
   "devDependencies": {
@@ -19,7 +26,7 @@
   "build": {
     "appId": "com.wedoc.desktop",
     "productName": "WeDoc",
-    "copyright": "Copyright © 2026 WeDoc (AGPL-3.0, based on Docmost)",
+    "copyright": "Copyright © 2026 WeDoc Contributors (AGPL-3.0, based on Docmost)",
     "directories": {
       "buildResources": "build",
       "output": "dist"
@@ -46,7 +53,7 @@
         ]
       },
       {
-        "from": "runtime-bins/darwin-${arch}",
+        "from": "runtime-bins/${os}-${arch}",
         "to": "runtime-bins",
         "filter": [
           "**/*"
@@ -94,6 +101,68 @@
           "y": 190,
           "type": "link",
           "path": "/Applications"
+        }
+      ]
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "signAndEditExecutable": false,
+      "target": [
+        {
+          "target": "appx",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "appx": {
+      "applicationId": "WeDocWorkspace",
+      "identityName": "LugalSiya.dev.WeDocWorkspace",
+      "publisher": "CN=CF1DE814-35E9-481A-A363-9382FA446DAD",
+      "publisherDisplayName": "LugalSiya.dev",
+      "displayName": "WeDoc Workspace",
+      "backgroundColor": "#000000",
+      "languages": [
+        "en-US"
+      ],
+      "artifactName": "WeDoc-Workspace-${version}-x64.${ext}",
+      "addAutoLaunchExtension": false,
+      "setBuildNumber": false
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WeDoc",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico"
+    },
+    "linux": {
+      "icon": "assets/icon.png",
+      "category": "Office",
+      "synopsis": "Offline-first collaborative wiki, Knowledge Graph & Private AI",
+      "artifactName": "${productName}-${version}-${arch}.${ext}",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "deb",
+          "arch": [
+            "x64"
+          ]
         }
       ]
     }

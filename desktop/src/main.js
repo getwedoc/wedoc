@@ -14,12 +14,21 @@ const http = require("http");
 const https = require("https");
 const os = require("os");
 const path = require("path");
-const { EmbeddedWedocRuntime } = require("./embedded-runtime");
+const { EmbeddedWedocRuntime, getDefaultAppSupportDir } = require("./embedded-runtime");
 
-// Pin app name and Application Support directory consistently to "WeDoc"
+// Pin app name and per-OS app data directory consistently to "WeDoc"
 app.setName("WeDoc");
-const APP_SUPPORT_DIR = path.join(os.homedir(), "Library", "Application Support", "WeDoc");
+if (process.platform === "win32") {
+  app.setAppUserModelId("LugalSiya.dev.WeDocWorkspace");
+}
+const APP_SUPPORT_DIR = getDefaultAppSupportDir();
 fs.mkdirSync(APP_SUPPORT_DIR, { recursive: true });
+const REVEAL_FOLDER_LABEL =
+  process.platform === "darwin"
+    ? "Reveal Active Folder in Finder"
+    : process.platform === "win32"
+      ? "Show Active Folder in Explorer"
+      : "Open Active Folder";
 
 const CONFIG_PATH = path.join(APP_SUPPORT_DIR, "config.json");
 const DEFAULT_WORKSPACES_BASE = path.join(os.homedir(), "Documents", "WeDoc Workspaces");
@@ -408,6 +417,7 @@ function createWindow() {
   const cfg = readConfig();
   const bounds = cfg.windowBounds || { width: 1360, height: 860 };
 
+  const windowIconPath = path.join(__dirname, "..", "assets", "icon.png");
   mainWindow = new BrowserWindow({
     width: bounds.width || 1360,
     height: bounds.height || 860,
@@ -416,6 +426,7 @@ function createWindow() {
     minWidth: 960,
     minHeight: 640,
     title: "WeDoc",
+    icon: fs.existsSync(windowIconPath) ? windowIconPath : undefined,
     backgroundColor: "#000000",
     titleBarStyle: "default",
     webPreferences: {
@@ -523,7 +534,7 @@ function buildAppMenu() {
           click: () => openExistingWorkspaceFolderFlow(),
         },
         {
-          label: "Reveal Active Folder in Finder",
+          label: REVEAL_FOLDER_LABEL,
           click: () => {
             const cfg = readConfig();
             const dir = cfg.workspaceDir || DEFAULT_WORKSPACE_DIR;
@@ -632,7 +643,7 @@ function createTray() {
         click: () => dispatchInPageEvent("wedoc:open-workspaces"),
       },
       {
-        label: "Reveal Active Folder in Finder",
+        label: REVEAL_FOLDER_LABEL,
         click: () => {
           const cfg = readConfig();
           const dir = cfg.workspaceDir || DEFAULT_WORKSPACE_DIR;

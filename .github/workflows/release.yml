@@ -1,0 +1,312 @@
+name: WeDoc Cross-Platform Build & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional GitHub Release tag to upload verified artifacts to (e.g. v2.6.6). Leave empty to only build & upload workflow artifacts."
+        required: false
+        default: ""
+      include_macos:
+        description: "Also build macOS arm64 in CI (default false on manual runs when macOS is already built locally)"
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wedoc-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Windows x64 (Microsoft Store APPX/MSIX + NSIS EXE)
+    runs-on: windows-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages, server, and client
+        run: pnpm build
+
+      - name: Stage desktop runtime (hoisted prod node_modules)
+        run: node desktop/scripts/prepare-runtime.js
+
+      - name: Stage embedded PostgreSQL & Redis for Windows x64
+        shell: pwsh
+        run: |
+          $binDir = Join-Path (Get-Location) "desktop\runtime-bins\win-x64"
+          New-Item -ItemType Directory -Force -Path $binDir | Out-Null
+
+          # 1. Embedded PostgreSQL (windows-x64)
+          $pgTmp = Join-Path $env:RUNNER_TEMP "pg-win-x64"
+          Remove-Item -Recurse -Force $pgTmp -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force -Path $pgTmp | Out-Null
+          Push-Location $pgTmp
+          $tgz = (npm pack @embedded-postgres/windows-x64 --silent | Select-Object -Last 1).Trim()
+          tar -xzf $tgz
+          Pop-Location
+          $pgDst = Join-Path $binDir "postgres"
+          Remove-Item -Recurse -Force $pgDst -ErrorAction SilentlyContinue
+          Copy-Item -Recurse -Force (Join-Path $pgTmp "package\native") $pgDst
+          if (-not (Test-Path (Join-Path $pgDst "bin\postgres.exe"))) {
+            throw "Missing postgres.exe after extracting @embedded-postgres/windows-x64"
+          }
+
+          # 2. Portable Redis 7.4 for Windows x64 (msys2 build)
+          $headers = @{ "User-Agent" = "wedoc-ci" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+          $releases = Invoke-RestMethod -Uri "https://api.github.com/repos/redis-windows/redis-windows/releases?per_page=15" -Headers $headers
+          $asset = $null
+          foreach ($rel in $releases) {
+            $match = $rel.assets | Where-Object {
+              $_.name -match "^Redis-7\.4\..*-Windows-x64-msys2\.zip$" -and $_.name -notmatch "Service"
+            } | Select-Object -First 1
+            if ($match) { $asset = $match; break }
+          }
+          if (-not $asset) {
+            foreach ($rel in $releases) {
+              $match = $rel.assets | Where-Object {
+                $_.name -match "-Windows-x64-msys2\.zip$" -and $_.name -notmatch "Service"
+              } | Select-Object -First 1
+              if ($match) { $asset = $match; break }
+            }
+          }
+          if (-not $asset) { throw "Could not find Windows x64 msys2 Redis release asset." }
+          Write-Host "Downloading $($asset.name)..."
+          $redisZip = Join-Path $env:RUNNER_TEMP $asset.name
+          $redisTmp = Join-Path $env:RUNNER_TEMP "redis-win-x64"
+          Remove-Item -Recurse -Force $redisTmp -ErrorAction SilentlyContinue
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $redisZip -Headers $headers
+          Expand-Archive -Path $redisZip -DestinationPath $redisTmp -Force
+
+          $redisExe = Get-ChildItem -Path $redisTmp -Recurse -Filter "redis-server.exe" | Select-Object -First 1
+          if (-not $redisExe) { throw "redis-server.exe not found inside $($asset.name)" }
+          $redisSrcDir = $redisExe.Directory.FullName
+          Copy-Item -Force (Join-Path $redisSrcDir "redis-server.exe") $binDir
+          Get-ChildItem -Path $redisSrcDir -Filter "*.dll" | Copy-Item -Destination $binDir -Force
+          Write-Host "Staged Windows runtime-bins:"
+          Get-ChildItem -Path $binDir
+
+      - name: Live smoke-test Windows embedded runtime (Postgres + Redis + Server)
+        run: node desktop/scripts/smoke-test-runtime.js
+
+      - name: Install desktop Electron dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Microsoft Store APPX/MSIX and NSIS EXE installer
+        working-directory: desktop
+        run: npx electron-builder --win appx nsis --x64 --publish never
+
+      - name: List Windows release artifacts
+        shell: pwsh
+        run: Get-ChildItem -Path desktop\dist | Format-Table Name, Length
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wedoc-windows-x64
+          path: |
+            desktop/dist/*.appx
+            desktop/dist/*.msix
+            desktop/dist/*.exe
+            desktop/dist/*.blockmap
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux x64 (AppImage + DEB)
+    runs-on: ubuntu-latest
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages, server, and client
+        run: pnpm build
+
+      - name: Stage desktop runtime (hoisted prod node_modules)
+        run: node desktop/scripts/prepare-runtime.js
+
+      - name: Stage embedded PostgreSQL & standalone Redis for Linux x64
+        run: |
+          set -euo pipefail
+          BIN_DIR="$PWD/desktop/runtime-bins/linux-x64"
+          mkdir -p "$BIN_DIR"
+
+          # 1. Embedded PostgreSQL (linux-x64)
+          PG_TMP="$RUNNER_TEMP/pg-linux-x64"
+          rm -rf "$PG_TMP" && mkdir -p "$PG_TMP"
+          (cd "$PG_TMP" && TGZ=$(npm pack @embedded-postgres/linux-x64 --silent | tail -n 1) && tar -xzf "$TGZ")
+          rm -rf "$BIN_DIR/postgres"
+          cp -a "$PG_TMP/package/native" "$BIN_DIR/postgres"
+          chmod +x "$BIN_DIR/postgres/bin/"*
+
+          # 2. Standalone Redis 7.4.2 (MALLOC=libc avoids missing distro libjemalloc in AppImage)
+          REDIS_TMP="$RUNNER_TEMP/redis-src"
+          rm -rf "$REDIS_TMP" && mkdir -p "$REDIS_TMP"
+          curl -fsSL https://download.redis.io/releases/redis-7.4.2.tar.gz -o "$REDIS_TMP/redis.tar.gz"
+          tar -xzf "$REDIS_TMP/redis.tar.gz" -C "$REDIS_TMP"
+          make -C "$REDIS_TMP/redis-7.4.2" -j"$(nproc)" MALLOC=libc USE_SYSTEMD=no redis-server
+          cp "$REDIS_TMP/redis-7.4.2/src/redis-server" "$BIN_DIR/redis-server"
+          chmod +x "$BIN_DIR/redis-server"
+          ldd "$BIN_DIR/redis-server" || true
+
+      - name: Live smoke-test Linux embedded runtime (Postgres + Redis + Server)
+        run: node desktop/scripts/smoke-test-runtime.js
+
+      - name: Install desktop Electron dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build Linux AppImage and DEB
+        working-directory: desktop
+        run: npx electron-builder --linux AppImage deb --x64 --publish never
+
+      - name: List Linux release artifacts
+        run: ls -lh desktop/dist
+
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wedoc-linux-x64
+          path: |
+            desktop/dist/*.AppImage
+            desktop/dist/*.deb
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS arm64 (DMG + ZIP)
+    if: startsWith(github.ref, 'refs/tags/v') || inputs.include_macos == true
+    runs-on: macos-15
+    env:
+      NODE_OPTIONS: --max-old-space-size=6144
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "pnpm"
+
+      - name: Install workspace dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build packages, server, and client
+        run: pnpm build
+
+      - name: Stage desktop runtime (hoisted prod node_modules)
+        run: node desktop/scripts/prepare-runtime.js
+
+      - name: Stage embedded PostgreSQL & standalone Redis for macOS arm64
+        run: |
+          set -euo pipefail
+          BIN_DIR="$PWD/desktop/runtime-bins/mac-arm64"
+          mkdir -p "$BIN_DIR"
+
+          PG_TMP="$RUNNER_TEMP/pg-darwin-arm64"
+          rm -rf "$PG_TMP" && mkdir -p "$PG_TMP"
+          (cd "$PG_TMP" && TGZ=$(npm pack @embedded-postgres/darwin-arm64 --silent | tail -n 1) && tar -xzf "$TGZ")
+          rm -rf "$BIN_DIR/postgres"
+          cp -a "$PG_TMP/package/native" "$BIN_DIR/postgres"
+          chmod +x "$BIN_DIR/postgres/bin/"*
+
+          REDIS_TMP="$RUNNER_TEMP/redis-src"
+          rm -rf "$REDIS_TMP" && mkdir -p "$REDIS_TMP"
+          curl -fsSL https://download.redis.io/releases/redis-7.4.2.tar.gz -o "$REDIS_TMP/redis.tar.gz"
+          tar -xzf "$REDIS_TMP/redis.tar.gz" -C "$REDIS_TMP"
+          make -C "$REDIS_TMP/redis-7.4.2" -j"$(sysctl -n hw.ncpu)" MALLOC=libc redis-server
+          cp "$REDIS_TMP/redis-7.4.2/src/redis-server" "$BIN_DIR/redis-server"
+          chmod +x "$BIN_DIR/redis-server"
+
+      - name: Live smoke-test macOS embedded runtime (Postgres + Redis + Server)
+        run: node desktop/scripts/smoke-test-runtime.js
+
+      - name: Install desktop Electron dependencies
+        working-directory: desktop
+        run: npm install --no-audit --no-fund
+
+      - name: Build macOS arm64 DMG and ZIP
+        working-directory: desktop
+        run: npx electron-builder --mac --arm64 --publish never
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wedoc-macos-arm64
+          path: |
+            desktop/dist/*.dmg
+            desktop/dist/*.zip
+            desktop/dist/*.blockmap
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish Verified Cross-Platform Assets to GitHub Release
+    needs: [build-windows, build-linux, build-macos]
+    if: always() && needs.build-windows.result == 'success' && needs.build-linux.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped') && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Download all built artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256 checksums
+        run: |
+          cd release-assets
+          sha256sum * > SHA256SUMS-crossplatform.txt
+          cat SHA256SUMS-crossplatform.txt
+
+      - name: Upload artifacts to GitHub Release
+        run: |
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "WeDoc $TAG" --generate-notes
+          fi
+          gh release upload "$TAG" release-assets/* --repo "${{ github.repository }}" --clobber

@@ -2,6 +2,10 @@ import { Injectable } from '@nestjs/common';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import {
+  getActiveWedocWorkspaceDir,
+  getWedocAppSupportDir,
+} from './wedoc-paths.util';
 
 export interface WedocChatWorkItem {
   id: string;
@@ -43,27 +47,15 @@ export class WedocChatsService {
 
     // Prefer active local desktop workspace .wedoc-data folder so every workspace owns its own chat & work history!
     try {
-      const runtimeCfgPath = path.join(
-        os.homedir(),
-        'Library',
-        'Application Support',
-        'WeDoc',
-        'wedoc-runtime.json',
-      );
-      if (fs.existsSync(runtimeCfgPath)) {
-        const parsed = JSON.parse(fs.readFileSync(runtimeCfgPath, 'utf8'));
-        if (parsed?.workspaceDir) {
-          const dataDir = path.join(parsed.workspaceDir, '.wedoc-data');
-          fs.mkdirSync(dataDir, { recursive: true });
-          return path.join(dataDir, `ai-chats-${safeWs}.json`);
-        }
+      const workspaceDir = getActiveWedocWorkspaceDir();
+      if (workspaceDir) {
+        const dataDir = path.join(workspaceDir, '.wedoc-data');
+        fs.mkdirSync(dataDir, { recursive: true });
+        return path.join(dataDir, `ai-chats-${safeWs}.json`);
       }
     } catch {}
 
-    const supportDir =
-      process.platform === 'darwin'
-        ? path.join(os.homedir(), 'Library', 'Application Support', 'WeDoc', 'chats')
-        : path.join(os.homedir(), '.wedoc', 'chats');
+    const supportDir = path.join(getWedocAppSupportDir(), 'chats');
     try {
       fs.mkdirSync(supportDir, { recursive: true });
       return path.join(supportDir, `ai-chats-${safeWs}.json`);

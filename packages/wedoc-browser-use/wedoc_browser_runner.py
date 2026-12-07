@@ -96,19 +96,50 @@ def find_local_chrome() -> str | None:
         "/usr/bin/google-chrome",
         "/usr/bin/chromium",
         "/usr/bin/chromium-browser",
+        "/usr/bin/brave-browser",
+        "/usr/bin/microsoft-edge",
     ]
+    if sys.platform == "win32":
+        for root in (
+            os.environ.get("PROGRAMFILES", r"C:\Program Files"),
+            os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)"),
+            os.environ.get("LOCALAPPDATA", ""),
+        ):
+            if not root:
+                continue
+            candidates.extend(
+                [
+                    str(Path(root) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+                    str(Path(root) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+                    str(Path(root) / "BraveSoftware" / "Brave-Browser" / "Application" / "brave.exe"),
+                    str(Path(root) / "Chromium" / "Application" / "chrome.exe"),
+                ]
+            )
     for p in candidates:
         if p and Path(p).is_file():
             return p
-    # Check cached Playwright Chromium if installed
-    pw_cache = Path.home() / "Library" / "Caches" / "ms-playwright"
-    if pw_cache.is_dir():
-        for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium"), reverse=True):
-            if match.is_file():
-                return str(match)
-        for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"), reverse=True):
-            if match.is_file():
-                return str(match)
+    # Check cached Playwright Chromium if installed (macOS, Windows, Linux)
+    if sys.platform == "win32":
+        pw_cache = Path(os.environ.get("LOCALAPPDATA", str(Path.home()))) / "ms-playwright"
+        if pw_cache.is_dir():
+            for match in sorted(pw_cache.glob("chromium-*/chrome-win*/chrome.exe"), reverse=True):
+                if match.is_file():
+                    return str(match)
+    elif sys.platform == "darwin":
+        pw_cache = Path.home() / "Library" / "Caches" / "ms-playwright"
+        if pw_cache.is_dir():
+            for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Chromium.app/Contents/MacOS/Chromium"), reverse=True):
+                if match.is_file():
+                    return str(match)
+            for match in sorted(pw_cache.glob("chromium-*/chrome-mac*/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing"), reverse=True):
+                if match.is_file():
+                    return str(match)
+    else:
+        pw_cache = Path.home() / ".cache" / "ms-playwright"
+        if pw_cache.is_dir():
+            for match in sorted(pw_cache.glob("chromium-*/chrome-linux*/chrome"), reverse=True):
+                if match.is_file():
+                    return str(match)
     return None
 
 
@@ -368,11 +399,14 @@ async def run_research_task(req: dict[str, Any]) -> None:
     def _resolve_persistent_profile() -> Path | None:
         """Use a persistent WeDoc Chrome profile so cookies & site preferences carry over like a human browser."""
         try:
-            base = (
-                Path.home() / "Library" / "Application Support" / "WeDoc" / "browser-profile"
-                if sys.platform == "darwin"
-                else Path.home() / ".wedoc" / "browser-profile"
-            )
+            if sys.platform == "darwin":
+                base = Path.home() / "Library" / "Application Support" / "WeDoc" / "browser-profile"
+            elif sys.platform == "win32":
+                appdata = Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming")))
+                base = appdata / "WeDoc" / "browser-profile"
+            else:
+                xdg = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config")))
+                base = xdg / "WeDoc" / "browser-profile"
             base.mkdir(parents=True, exist_ok=True)
             # If another Chrome instance holds SingletonLock, fall back to a clean temp profile
             lock_path = base / "SingletonLock"

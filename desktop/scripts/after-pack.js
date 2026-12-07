@@ -2,19 +2,47 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+function copyNodeModulesDir(src, dst, platformName) {
+  fs.rmSync(dst, { recursive: true, force: true });
+  if (platformName === "win32" || process.platform === "win32") {
+    // Windows MSIX/NSIS: dereference symlinks so makeappx & NTFS never fail on symlinked pnpm entries
+    fs.cpSync(src, dst, { recursive: true, dereference: true });
+  } else {
+    execFileSync("cp", ["-a", src, dst], { stdio: "inherit" });
+  }
+}
+
+function ensureExecutableRecursive(targetPath) {
+  if (!fs.existsSync(targetPath)) return;
+  try {
+    const stat = fs.statSync(targetPath);
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(targetPath)) {
+        ensureExecutableRecursive(path.join(targetPath, entry));
+      }
+    } else if (stat.isFile()) {
+      fs.chmodSync(targetPath, 0o755);
+    }
+  } catch {}
+}
+
 /**
  * electron-builder filters out node_modules directories inside extraResources by default.
- * Copy the staged production node_modules (preserving pnpm relative symlinks) directly into
- * WeDoc.app/Contents/Resources/runtime before DMG/ZIP compression.
+ * Copy the staged production node_modules directly into the packaged Resources/runtime directory
+ * across macOS, Windows (MSIX/NSIS), and Linux (AppImage/deb) before final compression.
  */
 exports.default = async function afterPack(context) {
   const projectDir = context.packager.projectDir;
-  const resourcesDir = path.join(
-    context.appOutDir,
-    `${context.packager.appInfo.productFilename}.app`,
-    "Contents",
-    "Resources",
-  );
+  const platformName = context.electronPlatformName || process.platform;
+  const resourcesDir =
+    platformName === "darwin"
+      ? path.join(
+          context.appOutDir,
+          `${context.packager.appInfo.productFilename}.app`,
+          "Contents",
+          "Resources",
+        )
+      : path.join(context.appOutDir, "resources");
 
   const srcRootNm = path.join(projectDir, "runtime", "node_modules");
   const dstRootNm = path.join(resourcesDir, "runtime", "node_modules");
@@ -26,23 +54,26 @@ exports.default = async function afterPack(context) {
     throw new Error(`afterPack: missing ${srcRootNm}`);
   }
 
-  fs.rmSync(dstRootNm, { recursive: true, force: true });
-  execFileSync("cp", ["-a", srcRootNm, dstRootNm], { stdio: "inherit" });
+  copyNodeModulesDir(srcRootNm, dstRootNm, platformName);
 
   if (fs.existsSync(srcServerNm)) {
-    fs.rmSync(dstServerNm, { recursive: true, force: true });
-    execFileSync("cp", ["-a", srcServerNm, dstServerNm], { stdio: "inherit" });
+    copyNodeModulesDir(srcServerNm, dstServerNm, platformName);
   }
 
-  // Also ensure workspace packages node_modules symlinks exist if present
+  // Also ensure workspace packages node_modules exist if present
   for (const pkg of ["editor-ext", "base-formula"]) {
     const srcPkgNm = path.join(projectDir, "runtime", "packages", pkg, "node_modules");
     const dstPkgNm = path.join(resourcesDir, "runtime", "packages", pkg, "node_modules");
     if (fs.existsSync(srcPkgNm)) {
-      fs.rmSync(dstPkgNm, { recursive: true, force: true });
-      execFileSync("cp", ["-a", srcPkgNm, dstPkgNm], { stdio: "inherit" });
+      copyNodeModulesDir(srcPkgNm, dstPkgNm, platformName);
     }
   }
 
-  console.log(`  • afterPack: copied runtime node_modules into ${resourcesDir}`);
+  // Ensure embedded Postgres & Redis binaries are executable on macOS and Linux
+  if (platformName !== "win32") {
+    ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "redis-server"));
+    ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "postgres", "bin"));
+  }
+
+  console.log(`  • afterPack (${platformName}): copied runtime node_modules into ${resourcesDir}`);
 };
