@@ -57,7 +57,7 @@ interface ChatMsg {
 type PanelTab = "chat" | "providers" | "mcp";
 
 const WIDTH_STORAGE_KEY = "wedoc_ai_panel_width_v2";
-const CLARITY_STORAGE_KEY = "wedoc_ai_panel_clarity_v2";
+const CLARITY_STORAGE_KEY = "wedoc_ai_panel_clarity_v3";
 const MIN_PANEL_WIDTH = 340;
 const DEFAULT_PANEL_WIDTH = 460;
 const MAX_PANEL_WIDTH = 980;
@@ -121,7 +121,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
     {
       role: "assistant",
       content:
-        "Ask anything across your WeDoc workspace. Drag the left edge to resize, toggle See-Through Glass to read your document underneath, or connect local Ollama, Gemini, Claude, or OpenAI.",
+        "Ask anything across your WeDoc workspace. Drag the left edge to resize, or connect free local Ollama, Gemini, Claude, or OpenAI.",
     },
   ]);
   const [prompt, setPrompt] = useState("");
