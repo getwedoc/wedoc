@@ -821,12 +821,21 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
         activityLog: ["Planning research approach..."],
       }));
       let doneHandled = false;
+      const sessionVisited = [
+        ...browserState.visited,
+        ...messages.flatMap((m) => m.visitedUrls || []),
+      ].filter((v, idx, arr) => v?.url && arr.findIndex((x) => x.url === v.url) === idx).slice(-20);
+
       try {
         await streamDeepWebResearch(
           {
             task: clean,
             startUrl: bCtx?.url || undefined,
             maxSteps: 15,
+            history,
+            workMemory,
+            visitedUrls: sessionVisited,
+            activePageSlug: extractActivePageSlug(location.pathname),
             config: cfg,
           },
           {

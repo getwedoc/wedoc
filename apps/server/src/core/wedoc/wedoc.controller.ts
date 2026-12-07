@@ -209,25 +209,38 @@ export class WedocController {
   @HttpCode(HttpStatus.OK)
   @Post('browser-use/run')
   async browserUseRun(
+    @AuthUser() user: User,
+    @AuthWorkspace() workspace: Workspace,
     @Body()
     body: {
       task: string;
       startUrl?: string;
       maxSteps?: number;
       timeoutSeconds?: number;
+      history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
+      visitedUrls?: Array<{ url: string; title?: string }>;
+      activePageSlug?: string;
       config?: WedocAiConfigDto;
     },
   ) {
     const enabledSkills = this.skillsService.getEnabledSkills();
     const skillsContext = enabledSkills
-      .slice(0, 4)
-      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 600)}`)
+      .slice(0, 6)
+      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 900)}`)
       .join('\n\n');
+    const workspaceContext = await this.wedocService
+      .getBriefResearchContext(user.id, workspace.id, body?.activePageSlug)
+      .catch(() => '');
     return this.browserUseService.runDeepResearch({
       task: body?.task || '',
       startUrl: body?.startUrl,
       maxSteps: body?.maxSteps,
       timeoutSeconds: body?.timeoutSeconds,
+      history: body?.history,
+      workMemory: body?.workMemory,
+      visitedUrls: body?.visitedUrls,
+      workspaceContext,
       config: body?.config,
       skillsContext,
     });
@@ -235,12 +248,18 @@ export class WedocController {
 
   @Post('browser-use/run-stream')
   async browserUseRunStream(
+    @AuthUser() user: User,
+    @AuthWorkspace() workspace: Workspace,
     @Body()
     body: {
       task: string;
       startUrl?: string;
       maxSteps?: number;
       timeoutSeconds?: number;
+      history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
+      visitedUrls?: Array<{ url: string; title?: string }>;
+      activePageSlug?: string;
       config?: WedocAiConfigDto;
     },
     @Res() res: FastifyReply,
@@ -265,9 +284,12 @@ export class WedocController {
 
     const enabledSkills = this.skillsService.getEnabledSkills();
     const skillsContext = enabledSkills
-      .slice(0, 4)
-      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 600)}`)
+      .slice(0, 6)
+      .map((s) => `### ${s.name}\n${s.instructions.slice(0, 900)}`)
       .join('\n\n');
+    const workspaceContext = await this.wedocService
+      .getBriefResearchContext(user.id, workspace.id, body?.activePageSlug)
+      .catch(() => '');
 
     try {
       await this.browserUseService.runDeepResearch(
@@ -276,6 +298,10 @@ export class WedocController {
           startUrl: body?.startUrl,
           maxSteps: body?.maxSteps,
           timeoutSeconds: body?.timeoutSeconds,
+          history: body?.history,
+          workMemory: body?.workMemory,
+          visitedUrls: body?.visitedUrls,
+          workspaceContext,
           config: body?.config,
           skillsContext,
         },

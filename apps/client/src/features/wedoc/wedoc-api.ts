@@ -354,6 +354,10 @@ export async function streamDeepWebResearch(
     task: string;
     startUrl?: string;
     maxSteps?: number;
+    history?: Array<{ role: string; content: string }>;
+    workMemory?: string;
+    visitedUrls?: Array<{ url: string; title?: string }>;
+    activePageSlug?: string;
     config: WedocAiConfig;
   },
   handlers: {

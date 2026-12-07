@@ -391,6 +391,19 @@ const AGENT_TOOLS: AgentToolSchema[] = [
     },
   },
   {
+    name: 'find_web_images',
+    description:
+      'Search Wikimedia Commons and Openverse for verified, direct, downloadable image URLs (scientific diagrams, schematics, medical devices, photos) with zero Cloudflare blocks. ALWAYS use this instead of guessing or embedding webpage URLs like researchgate.net/figure/...',
+    parameters: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Image search query (e.g. "bioartificial kidney diagram").' },
+        limit: { type: 'number', description: 'Number of images (1-8, default 5).' },
+      },
+      required: ['query'],
+    },
+  },
+  {
     name: 'extract_page_media',
     description:
       'Extract viewable images (with alt captions and source website URLs) and downloadable files (PDFs, videos, datasets) from any webpage so you can show them directly in Chat or research.',
@@ -692,6 +705,54 @@ export class WedocService {
     );
   }
 
+  async getBriefResearchContext(
+    userId: string,
+    workspaceId: string,
+    activePageSlug?: string,
+  ): Promise<string> {
+    const spaces = await this.resolveUserSpaces(userId, workspaceId);
+    const spaceById = new Map(spaces.map((s) => [s.id, s]));
+    const parts: string[] = [];
+    if (spaces.length > 0) {
+      parts.push(`Spaces: ${spaces.map((s) => s.name).join(', ')}`);
+    }
+    if (activePageSlug) {
+      const page = await this.findPage(userId, workspaceId, activePageSlug);
+      if (page) {
+        const sp = spaceById.get(page.spaceId);
+        parts.push(
+          `Active Page: "${page.title || 'Untitled'}" (Space: ${sp?.name || 'Workspace'})\nExcerpt: ${String(page.textContent || '').slice(0, 900)}`,
+        );
+      }
+    } else if (spaces.length > 0) {
+      const recent = await this.db
+        .selectFrom('pages')
+        .select(['title', 'spaceId', 'textContent'])
+        .where('workspaceId', '=', workspaceId)
+        .where('deletedAt', 'is', null)
+        .where(
+          'spaceId',
+          'in',
+          spaces.map((s) => s.id),
+        )
+        .orderBy('updatedAt', 'desc')
+        .limit(4)
+        .execute();
+      if (recent.length > 0) {
+        parts.push(
+          'Recent Pages:\n' +
+            recent
+              .map(
+                (p) =>
+                  `- "${p.title || 'Untitled'}" (${spaceById.get(p.spaceId)?.name || ''}): ${String(p.textContent || '').slice(0, 180)}`,
+              )
+              .join('\n'),
+        );
+      }
+    }
+    return parts.join('\n');
+  }
+
   async saveWebPageToWedoc(
     user: User,
     workspaceId: string,
@@ -708,7 +769,7 @@ export class WedocService {
     const bodyText = hasLiveContent
       ? String(params.content).trim()
       : browsed?.content || 'Could not extract readable text from this page.';
-    const md = [
+    const rawMd = [
       `> Source: [${finalUrl}](${finalUrl})`,
       `> Captured: ${new Date().toLocaleString()}`,
       '',
@@ -717,6 +778,7 @@ export class WedocService {
     ]
       .filter(Boolean)
       .join('\n');
+    const md = await this.webResearchService.materializeMarkdownImages(rawMd);
 
     const created = await this.pageService.create(user.id, workspaceId, {
       title: pageTitle,
@@ -749,6 +811,9 @@ export class WedocService {
       sessionId: string;
       config: WedocAiConfigDto;
       skillsContext: string;
+      history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
+      workspaceContext?: string;
       onEvent?: (ev: WedocAgentStreamEvent) => void;
       visitedUrls: Array<{ url: string; title: string; excerpt?: string }>;
     },
@@ -1009,7 +1074,10 @@ export class WedocService {
             parentPageId = parent.id;
           }
         }
-        const contentMd = args?.contentMarkdown ? String(args.contentMarkdown) : undefined;
+        const rawContentMd = args?.contentMarkdown ? String(args.contentMarkdown) : undefined;
+        const contentMd = rawContentMd
+          ? await this.webResearchService.materializeMarkdownImages(rawContentMd)
+          : undefined;
         const created = await this.pageService.create(user.id, workspaceId, {
           title,
           spaceId: space.id,
@@ -1055,7 +1123,9 @@ export class WedocService {
         }
 
         let contentMd =
-          args?.contentMarkdown !== undefined ? String(args.contentMarkdown) : undefined;
+          args?.contentMarkdown !== undefined
+            ? await this.webResearchService.materializeMarkdownImages(String(args.contentMarkdown))
+            : undefined;
         if (contentMd !== undefined && operation === 'append' && hasExistingText) {
           contentMd = `\n\n---\n\n${contentMd}`;
         }
@@ -1187,6 +1257,10 @@ export class WedocService {
             maxSteps: Number(args?.maxSteps) || 12,
             config: options.config,
             skillsContext: options.skillsContext,
+            history: options.history,
+            workMemory: options.workMemory,
+            visitedUrls: options.visitedUrls,
+            workspaceContext: options.workspaceContext,
           },
           (ev) => {
             if (ev.event === 'frame') {
@@ -1426,6 +1500,22 @@ export class WedocService {
             ? `Downloaded "${saved.fileName}" to workspace Downloads`
             : saved.error || 'Download failed',
           result: saved,
+        };
+      }
+
+      if (toolName === 'find_web_images') {
+        if (!options.allowBrowser) {
+          return { ok: false, summary: 'Browser access is off', result: { error: 'Enable Browser: On first.' } };
+        }
+        const q = String(args?.query || '').trim();
+        options.onEvent?.({ type: 'status', payload: { stage: 'searching', message: `Finding verified images for "${q}"...` } });
+        const found = await this.webResearchService.findImages(q, Number(args?.limit) || 5);
+        return {
+          ok: found.ok,
+          summary: found.ok
+            ? `Found ${found.images.length} verified viewable image${found.images.length === 1 ? '' : 's'}`
+            : `No verified images found for "${q}"`,
+          result: found,
         };
       }
 
@@ -1886,6 +1976,7 @@ export class WedocService {
       'browser_extract',
       'take_web_screenshot',
       'download_web_file',
+      'find_web_images',
       'extract_page_media',
     ]);
     const availableTools = enableTools
@@ -1915,7 +2006,7 @@ export class WedocService {
             '- If a website displays a sign-in screen or CAPTCHA/human verification check, stop immediately and ask the user to complete it inside the WeDoc Browser panel, then continue.',
             '- NON-DESTRUCTIVE SAFETY: NEVER delete pages/spaces or clear/overwrite existing writing on a page without explicit user permission. Always use update_page with operation: "append" when adding new work or research to an existing page.',
             '- RESEARCH RULES: Before browsing, state a brief plan (<=5 steps) and what "done" means. Respect hard limits (max 15 steps, max 3 searches, max 5 pages opened, max 2 retries). Stop immediately on loops, captchas, or login walls and report findings + sources + confidence. Do NOT auto-create or edit WeDoc pages during pure research unless the user explicitly asks to save.',
-            '- VIEWABLE MEDIA: You can include viewable images in Chat/research using `![caption](imageUrl)` with the source website URL, capture webpage screenshots via take_web_screenshot, extract page images/PDFs via extract_page_media, and download files to the workspace via download_web_file.',
+            '- VIEWABLE MEDIA: ALWAYS use `find_web_images(query)` or `extract_page_media(url)` to obtain real, verified, direct image URLs before embedding `![caption](imageUrl)` in Chat or WeDoc pages. NEVER put a webpage URL (like researchgate.net/figure/...) inside `![caption](url)`. When creating Markdown tables, ALWAYS include a proper header row above the `|---|---|` divider.',
             '- Never invent tool results; wait for the tool result before summarizing.',
             '- Do not use emojis in your responses or generated pages.',
           ].join('\n')
@@ -2065,6 +2156,9 @@ export class WedocService {
           sessionId,
           config: cfg,
           skillsContext: skillsInstructions,
+          history: conversation.slice(-12),
+          workMemory: params.workMemory,
+          workspaceContext: contextSections.slice(0, 2).join('\n\n'),
           onEvent,
           visitedUrls,
         });

@@ -1267,9 +1267,10 @@ def _redact_between_cells(secrets: list) -> None:
 
 
 def _wedoc_local_search(query: str, num_results: int = 8, category: str | None = None) -> dict:
-	"""Free local zero-wall web search inside WeDoc's browser-use REPL.
-	Returns {'query': ..., 'count': n, 'results': [{'title', 'url', 'snippet', 'source'}]}
-	so the agent never hits Google Search anti-bot walls just to discover URLs."""
+	"""Free local zero-wall multi-source web search inside WeDoc's browser-use REPL.
+	Prioritizes diverse authoritative non-Wikipedia websites (Europe PMC, OpenAlex,
+	ClinicalTrials.gov, CrossRef, arXiv, Hacker News/web, DuckDuckGo) and caps
+	Wikipedia to at most 1 trailing background link."""
 	import html as _html
 	import urllib.parse as _up
 	import urllib.request as _ur
@@ -1277,7 +1278,7 @@ def _wedoc_local_search(query: str, num_results: int = 8, category: str | None =
 	q = str(query or '').strip()
 	if not q:
 		return {'query': '', 'count': 0, 'results': []}
-	limit = max(1, min(12, int(num_results or 8)))
+	limit = max(1, min(14, int(num_results or 8)))
 	results: list[dict] = []
 	seen: set[str] = set()
 	ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
@@ -1285,6 +1286,9 @@ def _wedoc_local_search(query: str, num_results: int = 8, category: str | None =
 	def _push(title: str, url: str, snippet: str, source: str) -> None:
 		u = str(url or '').strip()
 		if not u.startswith(('http://', 'https://')) or u in seen:
+			return
+		# Skip ResearchGate HTML figure traps or login-only links
+		if 'accounts.google.com' in u or 'login' in u.lower().split('?')[0]:
 			return
 		seen.add(u)
 		results.append({'title': str(title or u)[:160], 'url': u, 'snippet': str(snippet or '')[:260], 'source': source})
@@ -1294,12 +1298,13 @@ def _wedoc_local_search(query: str, num_results: int = 8, category: str | None =
 		with _ur.urlopen(req, timeout=timeout) as resp:
 			return getattr(resp, 'status', 200), resp.read(350_000).decode('utf-8', errors='replace')
 
-	# 1. DuckDuckGo HTML (only on HTTP 200)
+	# 1. DuckDuckGo HTML (open web, only on HTTP 200)
 	try:
 		st, body = _fetch_text(f'https://html.duckduckgo.com/html/?q={_up.quote(q)}', {'User-Agent': ua, 'Accept': 'text/html'})
 		if st == 200:
+			ddg_added = 0
 			for block in re.split(r'class="result\s+results_links', body, flags=re.I)[1:]:
-				if len(results) >= limit:
+				if ddg_added >= 4 or len(results) >= limit:
 					break
 				lm = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>', block, re.I)
 				if not lm:
@@ -1311,19 +1316,136 @@ def _wedoc_local_search(query: str, num_results: int = 8, category: str | None =
 				qs = _up.parse_qs(parsed.query)
 				if 'uddg' in qs and qs['uddg']:
 					href = qs['uddg'][0]
-				title = re.sub(r'<[^>]+>', ' ', _html.unescape(lm.group(2)))
-				title = re.sub(r'\s+', ' ', title).strip()
+				if 'wikipedia.org' in href.lower():
+					continue
+				title = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', _html.unescape(lm.group(2)))).strip()
 				sm = re.search(r'class="result__snippet"[^>]*>([\s\S]*?)</(?:a|div)>', block, re.I)
 				snip = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', _html.unescape(sm.group(1)))).strip() if sm else ''
 				_push(title, href, snip, 'web')
+				ddg_added += 1
 	except Exception:
 		pass
 
-	# 2. Wikipedia Official Search API
+	# 2. Europe PMC Open-Access Biomedical & Scientific Articles (full-text open websites, zero Cloudflare!)
 	if len(results) < limit:
 		try:
 			st, body = _fetch_text(
-				f'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={_up.quote(q)}&format=json&srlimit={min(5, limit)}',
+				f'https://www.ebi.ac.uk/europepmc/webservices/rest/search?query={_up.quote(q)}&format=json&pageSize=4&resultType=core',
+				{'User-Agent': 'WeDocResearch/2.6 (https://getwedoc.github.io)'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				epmc_added = 0
+				for item in (data.get('resultList') or {}).get('result') or []:
+					if epmc_added >= 3 or len(results) >= limit:
+						break
+					title = item.get('title') or ''
+					pmcid = item.get('pmcid')
+					pmid = item.get('pmid')
+					doi = item.get('doi')
+					url = (
+						f'https://europepmc.org/article/PMC/{pmcid}'
+						if pmcid
+						else f'https://pubmed.ncbi.nlm.nih.gov/{pmid}/'
+						if pmid
+						else f'https://doi.org/{doi}'
+						if doi
+						else ''
+					)
+					if title and url:
+						yr = item.get('pubYear') or ''
+						journal = (item.get('journalInfo') or {}).get('journal', {}).get('title') or ''
+						abs_txt = re.sub(r'<[^>]+>', ' ', str(item.get('abstractText') or '')).strip()[:200]
+						snip = f'{journal} ({yr}). {abs_txt}'.strip(' .')
+						_push(title, url, snip, 'europepmc')
+						epmc_added += 1
+		except Exception:
+			pass
+
+	# 3. OpenAlex Academic & Institutional Works API (diverse publisher websites across all domains)
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://api.openalex.org/works?search={_up.quote(q)}&per-page=4&select=title,doi,publication_year,primary_location',
+				{'User-Agent': 'WeDocResearch/2.6 (mailto:research@getwedoc.org)'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				oa_added = 0
+				for w in data.get('results') or []:
+					if oa_added >= 3 or len(results) >= limit:
+						break
+					loc = (w.get('primary_location') or {}).get('landing_page_url') or w.get('doi')
+					if w.get('title') and loc and 'researchgate.net' not in str(loc).lower():
+						_push(w['title'], loc, f"Peer-reviewed publication ({w.get('publication_year') or 'n.d.'})", 'openalex')
+						oa_added += 1
+		except Exception:
+			pass
+
+	# 4. ClinicalTrials.gov Official NIH API v2 (clinical & medical trials)
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://clinicaltrials.gov/api/v2/studies?query.term={_up.quote(q)}&pageSize=2',
+				{'User-Agent': 'WeDocResearch/2.6'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for s in data.get('studies') or []:
+					if len(results) >= limit:
+						break
+					proto = s.get('protocolSection') or {}
+					ident = proto.get('identificationModule') or {}
+					status = (proto.get('statusModule') or {}).get('overallStatus') or ''
+					nct = ident.get('nctId')
+					title = ident.get('briefTitle') or ident.get('officialTitle') or ''
+					if nct and title:
+						_push(f'{title} ({nct})', f'https://clinicaltrials.gov/study/{nct}', f'NIH ClinicalTrials.gov — Status: {status}', 'clinicaltrials')
+		except Exception:
+			pass
+
+	# 5. Hacker News Algolia API (diverse tech, science, engineering, and web articles)
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://hn.algolia.com/api/v1/search?query={_up.quote(q)}&tags=story&hitsPerPage=4',
+				{'User-Agent': 'WeDocResearch/2.6'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for hit in data.get('hits') or []:
+					if len(results) >= limit:
+						break
+					if hit.get('title') and hit.get('url') and 'wikipedia.org' not in str(hit.get('url')).lower():
+						_push(hit['title'], hit['url'], f"Web article ({hit.get('points') or 0} community points)", 'web')
+		except Exception:
+			pass
+
+	# 6. CrossRef Works API (broad publisher DOIs across engineering, medicine, law, science)
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://api.crossref.org/works?query={_up.quote(q)}&rows=3',
+				{'User-Agent': 'WeDocResearch/2.6 (mailto:research@getwedoc.org)'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for item in (data.get('message') or {}).get('items') or []:
+					if len(results) >= limit:
+						break
+					titles = item.get('title') or []
+					url = item.get('URL') or (f"https://doi.org/{item.get('DOI')}" if item.get('DOI') else '')
+					if titles and url:
+						pub = item.get('publisher') or 'Journal'
+						_push(titles[0], url, f'Published by {pub}', 'crossref')
+		except Exception:
+			pass
+
+	# 7. Wikipedia (STRICTLY capped to 1 trailing reference link, and skipped if we already have >= 4 authoritative sources)
+	if len(results) < 4:
+		try:
+			st, body = _fetch_text(
+				f'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={_up.quote(q)}&format=json&srlimit=1',
 				{'User-Agent': 'WeDocResearch/2.6 (https://getwedoc.github.io)'},
 			)
 			if st == 200:
@@ -1339,42 +1461,70 @@ def _wedoc_local_search(query: str, num_results: int = 8, category: str | None =
 		except Exception:
 			pass
 
-	# 3. OpenAlex Academic Works API
-	if len(results) < limit:
-		try:
-			st, body = _fetch_text(
-				f'https://api.openalex.org/works?search={_up.quote(q)}&per-page=3&select=title,doi,publication_year,primary_location',
-				{'User-Agent': 'WeDocResearch/2.6 (mailto:research@getwedoc.org)'},
-			)
-			if st == 200:
-				data = json.loads(body)
-				for w in data.get('results') or []:
-					if len(results) >= limit:
-						break
-					loc = (w.get('primary_location') or {}).get('landing_page_url') or w.get('doi')
-					if w.get('title') and loc:
-						_push(w['title'], loc, f"Academic publication ({w.get('publication_year') or 'n.d.'})", 'academic')
-		except Exception:
-			pass
-
-	# 4. Hacker News Algolia API
-	if len(results) < limit:
-		try:
-			st, body = _fetch_text(
-				f'https://hn.algolia.com/api/v1/search?query={_up.quote(q)}&tags=story&hitsPerPage=3',
-				{'User-Agent': 'WeDocResearch/2.6'},
-			)
-			if st == 200:
-				data = json.loads(body)
-				for hit in data.get('hits') or []:
-					if len(results) >= limit:
-						break
-					if hit.get('title') and hit.get('url'):
-						_push(hit['title'], hit['url'], f"Web article ({hit.get('points') or 0} points)", 'web')
-		except Exception:
-			pass
-
 	return {'query': q, 'count': len(results), 'results': results}
+
+
+def _wedoc_find_images(query: str, limit: int = 6) -> list[dict]:
+	"""Search Wikimedia Commons & Openverse for verified, direct, downloadable image URLs
+	(diagrams, schematics, medical/scientific figures, photos) with zero Cloudflare blocks."""
+	import urllib.parse as _up
+	import urllib.request as _ur
+
+	q = str(query or '').strip()
+	if not q:
+		return []
+	cap = max(1, min(10, int(limit or 6)))
+	images: list[dict] = []
+	seen: set[str] = set()
+
+	def _push(url: str, title: str, source_url: str, source: str) -> None:
+		u = str(url or '').strip()
+		if not u.startswith(('http://', 'https://')) or u in seen:
+			return
+		seen.add(u)
+		images.append({'url': u, 'alt': str(title or q)[:120], 'sourceUrl': source_url or u, 'source': source})
+
+	# 1. Wikimedia Commons ImageInfo API (direct valid high-res scientific diagrams & photos)
+	try:
+		req = _ur.Request(
+			f'https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6&gsrsearch={_up.quote(q)}&gsrlimit={cap}&prop=imageinfo&iiprop=url|mime|size&iiurlwidth=960&format=json',
+			headers={'User-Agent': 'WeDoc/2.6 (https://getwedoc.github.io)'},
+		)
+		with _ur.urlopen(req, timeout=7) as resp:
+			data = json.loads(resp.read(300_000).decode('utf-8', errors='replace'))
+			for p in (data.get('query') or {}).get('pages', {}).values():
+				if len(images) >= cap:
+					break
+				info = (p.get('imageinfo') or [{}])[0]
+				mime = str(info.get('mime') or '').lower()
+				if not mime.startswith('image/') or 'tiff' in mime or 'djvu' in mime:
+					continue
+				img_url = info.get('thumburl') or info.get('url') or ''
+				desc_url = info.get('descriptionurl') or img_url
+				clean_title = re.sub(r'^File:', '', str(p.get('title') or ''), flags=re.I)
+				clean_title = re.sub(r'\.[a-z0-9]{2,5}$', '', clean_title, flags=re.I)
+				_push(img_url, clean_title, desc_url, 'wikimedia-commons')
+	except Exception:
+		pass
+
+	# 2. Openverse Creative Commons API
+	if len(images) < cap:
+		try:
+			req = _ur.Request(
+				f'https://api.openverse.org/v1/images/?q={_up.quote(q)}&page_size={cap}',
+				headers={'User-Agent': 'WeDoc/2.6 (https://getwedoc.github.io)'},
+			)
+			with _ur.urlopen(req, timeout=7) as resp:
+				data = json.loads(resp.read(300_000).decode('utf-8', errors='replace'))
+				for item in data.get('results') or []:
+					if len(images) >= cap:
+						break
+					if item.get('url'):
+						_push(item['url'], item.get('title') or q, item.get('foreign_landing_url') or item['url'], 'openverse')
+		except Exception:
+			pass
+
+	return images
 
 
 def _make_extract_images(ns: dict):
@@ -1441,6 +1591,7 @@ def main() -> None:
 	else:
 		ns['search'] = _counted('search', _wedoc_local_search)
 	ns['extract_images'] = _counted('extract_images', _make_extract_images(ns))
+	ns['find_images'] = _counted('find_images', _wedoc_find_images)
 	if init.get('downloads'):
 		ns['downloads'] = _counted('downloads', _downloads(ask))
 	if init.get('rotate_proxy') or init.get('rotate_proxy_cdp'):

@@ -145,6 +145,10 @@ export class WedocBrowserUseService {
       maxSteps?: number;
       timeoutSeconds?: number;
       skillsContext?: string;
+      history?: Array<{ role: string; content: string }>;
+      workMemory?: string;
+      visitedUrls?: Array<{ url: string; title?: string }>;
+      workspaceContext?: string;
     },
     onEvent?: (ev: BrowserUseStreamEvent) => void,
     signal?: AbortSignal,
@@ -288,6 +292,10 @@ export class WedocBrowserUseService {
             maxSteps: Math.min(15, params.maxSteps || 12),
             timeoutSeconds: Math.min(300, params.timeoutSeconds || 180),
             skillsContext: params.skillsContext || '',
+            history: Array.isArray(params.history) ? params.history.slice(-14) : [],
+            workMemory: params.workMemory || '',
+            visitedUrls: Array.isArray(params.visitedUrls) ? params.visitedUrls.slice(-20) : [],
+            workspaceContext: params.workspaceContext || '',
           }),
         );
         child.stdin.end();
