@@ -983,7 +983,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
           onBrowserLog: (log) => {
             if (log?.message) {
               setLiveStatusText(log.message);
-              setBrowserState((prev) => ({ ...prev, aiActivityLabel: log.message }));
+              appendActivityLog(log.message);
             }
           },
           onBrowser: (b) => {

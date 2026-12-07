@@ -252,13 +252,13 @@ const AGENT_TOOLS: AgentToolSchema[] = [
   {
     name: 'deep_web_research',
     description:
-      'Launch the autonomous WeDoc browser-use Chromium research agent to deeply browse multiple live websites, click links, read papers/docs/tables, and return a comprehensive verified research report with sources (works with local Ollama & cloud models).',
+      'PRIMARY WEB BROWSER TOOL (powered by browser-use 1.0 ultrafast Chrome): Launches a real human-like Chrome browser with persistent profile, built-in zero-wall search(), real clicking/typing/scrolling (bu.click, bu.type, bu.state), live frame streaming in the WeDoc Browser panel, and extract_images(). ALWAYS prefer this tool for web research, browsing websites, gathering live facts, and finding real viewable image URLs.',
     parameters: {
       type: 'object',
       properties: {
         task: {
           type: 'string',
-          description: 'Detailed research goal or question for the autonomous browser agent.',
+          description: 'Detailed research or browsing goal for the autonomous browser-use agent.',
         },
         startUrl: {
           type: 'string',
@@ -266,7 +266,7 @@ const AGENT_TOOLS: AgentToolSchema[] = [
         },
         maxSteps: {
           type: 'number',
-          description: 'Maximum browser steps (default 12).',
+          description: 'Maximum browser steps (default 12, max 15).',
         },
       },
       required: ['task'],
@@ -1910,7 +1910,8 @@ export class WedocService {
             '<wedoc_tool>{"tool":"tool_name","args":{...}}</wedoc_tool>',
             'Rules:',
             '- Whenever the user asks you to create a space, create/edit/move/delete a page, create a workspace, or browse/research ANY website online, EXECUTE the tools directly instead of only describing how.',
-            '- For live web browsing (browser-use mode): call browser_navigate(url) to open ANY website in the real Chromium browser, inspect the numbered [1]..[65] elements, then use browser_type(index, text, pressEnter), browser_click(index), browser_scroll(direction), and browser_extract() just like a human!',
+            '- PRIMARY BROWSING ENGINE (browser-use): For ANY web research, browsing live websites, looking up current facts, or finding viewable web images, ALWAYS call `deep_web_research(task, startUrl?)` FIRST! It runs real browser-use 1.0 ultrafast Chrome with a persistent desktop profile, zero-wall search(), human-like clicking/typing/scrolling, live viewport streaming into the WeDoc Browser panel, and real image extraction.',
+            '- Only use the low-level `browser_navigate` / `browser_click` / `browser_type` / `browser_extract` tools when the user explicitly asks you to interact with the specific webpage already open in their manual browser tab.',
             '- If a website displays a sign-in screen or CAPTCHA/human verification check, stop immediately and ask the user to complete it inside the WeDoc Browser panel, then continue.',
             '- NON-DESTRUCTIVE SAFETY: NEVER delete pages/spaces or clear/overwrite existing writing on a page without explicit user permission. Always use update_page with operation: "append" when adding new work or research to an existing page.',
             '- RESEARCH RULES: Before browsing, state a brief plan (<=5 steps) and what "done" means. Respect hard limits (max 15 steps, max 3 searches, max 5 pages opened, max 2 retries). Stop immediately on loops, captchas, or login walls and report findings + sources + confidence. Do NOT auto-create or edit WeDoc pages during pure research unless the user explicitly asks to save.',

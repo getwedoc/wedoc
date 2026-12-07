@@ -1266,6 +1266,154 @@ def _redact_between_cells(secrets: list) -> None:
 	atexit.register(drain)
 
 
+def _wedoc_local_search(query: str, num_results: int = 8, category: str | None = None) -> dict:
+	"""Free local zero-wall web search inside WeDoc's browser-use REPL.
+	Returns {'query': ..., 'count': n, 'results': [{'title', 'url', 'snippet', 'source'}]}
+	so the agent never hits Google Search anti-bot walls just to discover URLs."""
+	import html as _html
+	import urllib.parse as _up
+	import urllib.request as _ur
+
+	q = str(query or '').strip()
+	if not q:
+		return {'query': '', 'count': 0, 'results': []}
+	limit = max(1, min(12, int(num_results or 8)))
+	results: list[dict] = []
+	seen: set[str] = set()
+	ua = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+
+	def _push(title: str, url: str, snippet: str, source: str) -> None:
+		u = str(url or '').strip()
+		if not u.startswith(('http://', 'https://')) or u in seen:
+			return
+		seen.add(u)
+		results.append({'title': str(title or u)[:160], 'url': u, 'snippet': str(snippet or '')[:260], 'source': source})
+
+	def _fetch_text(url: str, headers: dict | None = None, timeout: float = 6.0) -> tuple[int, str]:
+		req = _ur.Request(url, headers=headers or {'User-Agent': ua})
+		with _ur.urlopen(req, timeout=timeout) as resp:
+			return getattr(resp, 'status', 200), resp.read(350_000).decode('utf-8', errors='replace')
+
+	# 1. DuckDuckGo HTML (only on HTTP 200)
+	try:
+		st, body = _fetch_text(f'https://html.duckduckgo.com/html/?q={_up.quote(q)}', {'User-Agent': ua, 'Accept': 'text/html'})
+		if st == 200:
+			for block in re.split(r'class="result\s+results_links', body, flags=re.I)[1:]:
+				if len(results) >= limit:
+					break
+				lm = re.search(r'class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)</a>', block, re.I)
+				if not lm:
+					continue
+				href = _html.unescape(lm.group(1))
+				if href.startswith('//'):
+					href = 'https:' + href
+				parsed = _up.urlparse(href)
+				qs = _up.parse_qs(parsed.query)
+				if 'uddg' in qs and qs['uddg']:
+					href = qs['uddg'][0]
+				title = re.sub(r'<[^>]+>', ' ', _html.unescape(lm.group(2)))
+				title = re.sub(r'\s+', ' ', title).strip()
+				sm = re.search(r'class="result__snippet"[^>]*>([\s\S]*?)</(?:a|div)>', block, re.I)
+				snip = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', _html.unescape(sm.group(1)))).strip() if sm else ''
+				_push(title, href, snip, 'web')
+	except Exception:
+		pass
+
+	# 2. Wikipedia Official Search API
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={_up.quote(q)}&format=json&srlimit={min(5, limit)}',
+				{'User-Agent': 'WeDocResearch/2.6 (https://getwedoc.github.io)'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for item in (data.get('query') or {}).get('search') or []:
+					if len(results) >= limit:
+						break
+					title = item.get('title') or ''
+					if title:
+						slug = _up.quote(title.replace(' ', '_'))
+						snip = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', _html.unescape(item.get('snippet') or ''))).strip()
+						_push(title, f'https://en.wikipedia.org/wiki/{slug}', snip, 'wikipedia')
+		except Exception:
+			pass
+
+	# 3. OpenAlex Academic Works API
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://api.openalex.org/works?search={_up.quote(q)}&per-page=3&select=title,doi,publication_year,primary_location',
+				{'User-Agent': 'WeDocResearch/2.6 (mailto:research@getwedoc.org)'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for w in data.get('results') or []:
+					if len(results) >= limit:
+						break
+					loc = (w.get('primary_location') or {}).get('landing_page_url') or w.get('doi')
+					if w.get('title') and loc:
+						_push(w['title'], loc, f"Academic publication ({w.get('publication_year') or 'n.d.'})", 'academic')
+		except Exception:
+			pass
+
+	# 4. Hacker News Algolia API
+	if len(results) < limit:
+		try:
+			st, body = _fetch_text(
+				f'https://hn.algolia.com/api/v1/search?query={_up.quote(q)}&tags=story&hitsPerPage=3',
+				{'User-Agent': 'WeDocResearch/2.6'},
+			)
+			if st == 200:
+				data = json.loads(body)
+				for hit in data.get('hits') or []:
+					if len(results) >= limit:
+						break
+					if hit.get('title') and hit.get('url'):
+						_push(hit['title'], hit['url'], f"Web article ({hit.get('points') or 0} points)", 'web')
+		except Exception:
+			pass
+
+	return {'query': q, 'count': len(results), 'results': results}
+
+
+def _make_extract_images(ns: dict):
+	def extract_images(limit: int = 6) -> list[dict]:
+		"""Extract real viewable image URLs (with alt text and source page URL) from the current live webpage."""
+		js_fn = ns.get('js')
+		if not callable(js_fn):
+			return []
+		code = f"""(() => {{
+			const out = [];
+			const seen = new Set();
+			const pageUrl = location.href;
+			const push = (src, alt) => {{
+				if (!src || seen.has(src)) return;
+				if (!/^https?:\\/\\//i.test(src)) return;
+				if (/spacer|pixel|tracking|favicon|1x1|blank\\.gif|data:image/i.test(src)) return;
+				seen.add(src);
+				out.push({{ url: src, alt: (alt || document.title || '').slice(0, 120), sourceUrl: pageUrl }});
+			}};
+			const og = document.querySelector('meta[property="og:image"], meta[name="twitter:image"]');
+			if (og && og.content) push(new URL(og.content, pageUrl).href, document.title);
+			for (const img of Array.from(document.querySelectorAll('img'))) {{
+				if (out.length >= {max(1, min(12, int(limit or 6)))}) break;
+				const rect = img.getBoundingClientRect();
+				if (rect.width < 120 || rect.height < 80) continue;
+				const src = img.currentSrc || img.src;
+				if (src) push(src, img.alt || img.title || document.title);
+			}}
+			return out;
+		}})()"""
+		try:
+			res = js_fn(code)
+			return res if isinstance(res, list) else []
+		except Exception:
+			return []
+
+	return extract_images
+
+
 def main() -> None:
 	global _OWN_JOB
 	if sys.platform == 'win32':  # processes a cell starts join this job, so they die with the worker however it dies
@@ -1290,6 +1438,9 @@ def main() -> None:
 	ask = _ask_parent(rfile, wfile)
 	if init.get('search'):
 		ns['search'] = _counted('search', _search(ask))
+	else:
+		ns['search'] = _counted('search', _wedoc_local_search)
+	ns['extract_images'] = _counted('extract_images', _make_extract_images(ns))
 	if init.get('downloads'):
 		ns['downloads'] = _counted('downloads', _downloads(ask))
 	if init.get('rotate_proxy') or init.get('rotate_proxy_cdp'):

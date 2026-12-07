@@ -330,7 +330,15 @@ def has_display() -> bool:
 
 
 def chrome_args(user_data_dir: Path, *, headless: bool, fresh: bool, profile_directory: str | None = None) -> list[str]:
-	args = [f'--user-data-dir={user_data_dir}', '--remote-debugging-port=0', '--no-first-run', '--no-default-browser-check']
+	args = [
+		f'--user-data-dir={user_data_dir}',
+		'--remote-debugging-port=0',
+		'--no-first-run',
+		'--no-default-browser-check',
+		'--disable-blink-features=AutomationControlled',
+		'--lang=en-US,en',
+		'--disable-infobars',
+	]
 	args.append('--allow-pre-commit-input')  # 0.x and Playwright: keys and clicks reach a tab that has not painted yet
 	# 0.x and Playwright: a page the agent is not looking at (a background tab; any tab of a headed window that is
 	# covered or behind a locked screen) keeps running its timers and rendering, instead of ~1 timer tick a second
@@ -350,7 +358,14 @@ def chrome_args(user_data_dir: Path, *, headless: bool, fresh: bool, profile_dir
 	else:  # a copy is signed in to the user's Google account: sync would write the agent's history, tabs and saved
 		args.append('--disable-sync')  # passwords to the account and from there into the real profile
 	if headless:
-		args += ['--headless=new', '--window-size=1440,900']
+		ua = (
+			'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+			if sys.platform == 'darwin'
+			else 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+			if sys.platform == 'win32'
+			else 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36'
+		)
+		args += ['--headless=new', '--window-size=1440,900', f'--user-agent={ua}']
 	if sys.platform.startswith('linux') and (
 		os.geteuid() == 0 or Path('/.dockerenv').exists() or Path('/run/.containerenv').exists()
 	):
