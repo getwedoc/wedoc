@@ -10,6 +10,8 @@ class WeDocKnowledgeGraph {
     this.nodeMap = new Map();
 
     this.spaceFilter = "all";
+    this.localFocusId = null;
+    this.showLabels = true;
     this.searchQuery = "";
     this.hoveredNode = null;
     this.selectedNode = null;
@@ -69,6 +71,19 @@ class WeDocKnowledgeGraph {
     this.spaceFilter = spaceId;
   }
 
+  setLocalFocus(pageId) {
+    this.localFocusId = pageId || null;
+  }
+
+  toggleLabels() {
+    this.showLabels = !this.showLabels;
+    return this.showLabels;
+  }
+
+  exportPngDataUrl() {
+    return this.canvas.toDataURL("image/png");
+  }
+
   setSearchQuery(query) {
     this.searchQuery = String(query || "").trim().toLowerCase();
   }
@@ -120,10 +135,19 @@ class WeDocKnowledgeGraph {
   }
 
   getVisibleNodes() {
-    if (this.spaceFilter === "all") return this.nodes;
-    return this.nodes.filter(
-      (n) => n.spaceId === this.spaceFilter || n.unresolved,
-    );
+    let list = this.nodes;
+    if (this.spaceFilter !== "all") {
+      list = list.filter((n) => n.spaceId === this.spaceFilter || n.unresolved);
+    }
+    if (this.localFocusId) {
+      const allowed = new Set([this.localFocusId]);
+      for (const e of this.edges) {
+        if (e.source === this.localFocusId) allowed.add(e.target);
+        if (e.target === this.localFocusId) allowed.add(e.source);
+      }
+      list = list.filter((n) => allowed.has(n.id));
+    }
+    return list;
   }
 
   hitTest(sx, sy) {
@@ -390,11 +414,13 @@ class WeDocKnowledgeGraph {
       ctx.fill();
 
       // Label below node
-      ctx.font = `${isFocus ? "700" : "600"} 12.5px -apple-system, BlinkMacSystemFont, sans-serif`;
-      ctx.textAlign = "center";
-      ctx.textBaseline = "top";
-      ctx.fillStyle = isDark ? "#e2e8f0" : "#0f172a";
-      ctx.fillText(n.title, n.x, n.y + n.radius + 7);
+      if (this.showLabels || isFocus || searchMatch) {
+        ctx.font = `${isFocus ? "700" : "600"} 12.5px -apple-system, BlinkMacSystemFont, sans-serif`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "top";
+        ctx.fillStyle = isDark ? "#e2e8f0" : "#0f172a";
+        ctx.fillText(n.title, n.x, n.y + n.radius + 7);
+      }
 
       ctx.restore();
     }

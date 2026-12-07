@@ -1,7 +1,7 @@
 {
   "name": "wedoc-desktop",
-  "version": "2.0.0",
-  "description": "WeDoc Desktop — Offline-First Collaborative Wiki & Visual Knowledge Graph",
+  "version": "2.5.0",
+  "description": "WeDoc Desktop — Offline-First Wiki, Knowledge Graph, Local AI + MCP & LAN Wi-Fi Collaboration",
   "main": "src/main.js",
   "author": "WeDoc",
   "license": "AGPL-3.0-only",
@@ -32,6 +32,9 @@
     "files": [
       "src/**/*",
       "assets/**/*",
+      "node_modules/qrcode/**/*",
+      "node_modules/dijkstrajs/**/*",
+      "node_modules/pngjs/**/*",
       "package.json"
     ],
     "mac": {
@@ -78,5 +81,8 @@
         }
       ]
     }
+  },
+  "dependencies": {
+    "qrcode": "^1.5.4"
   }
 }

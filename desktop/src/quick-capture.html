@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>WeDoc Quick Capture</title>
+    <style>
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        padding: 16px;
+        font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+        background: #0f1422;
+        color: #f1f5f9;
+        height: 100vh;
+        display: flex;
+        flex-direction: column;
+        gap: 10px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .top {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        font-size: 12.5px;
+        color: #94a3b8;
+        -webkit-app-region: drag;
+      }
+      .title { font-weight: 700; color: #f8fafc; display: flex; align-items: center; gap: 7px; }
+      textarea {
+        flex: 1;
+        width: 100%;
+        resize: none;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        border-radius: 10px;
+        background: #0b0f19;
+        color: #f8fafc;
+        padding: 11px 12px;
+        font-family: inherit;
+        font-size: 14px;
+        line-height: 1.5;
+        outline: none;
+      }
+      textarea:focus { border-color: #3b82f6; }
+      .bottom {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      label {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        color: #94a3b8;
+        cursor: pointer;
+      }
+      .actions { display: flex; gap: 8px; }
+      button {
+        padding: 7px 14px;
+        border-radius: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+      }
+      .ghost {
+        border: 1px solid rgba(148, 163, 184, 0.2);
+        background: transparent;
+        color: #cbd5e1;
+      }
+      .primary {
+        border: none;
+        background: #3b82f6;
+        color: #fff;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="top">
+      <span class="title">⚡ WeDoc Quick Capture</span>
+      <span>⌘↵ Save · Esc Close</span>
+    </div>
+    <textarea
+      id="capture-text"
+      placeholder="Jot an idea, link, or task… Use [[Page Name]] to link directly into your Knowledge Graph."
+      autofocus
+    ></textarea>
+    <div class="bottom">
+      <label>
+        <input id="to-daily" type="checkbox" checked />
+        Append to Today's Daily Note
+      </label>
+      <div class="actions">
+        <button id="btn-cancel" class="ghost" type="button">Cancel</button>
+        <button id="btn-save" class="primary" type="button">Capture</button>
+      </div>
+    </div>
+    <script>
+      const input = document.getElementById("capture-text");
+      const toDaily = document.getElementById("to-daily");
+
+      async function save() {
+        const text = input.value.trim();
+        if (!text) return;
+        await window.wedocDesktop.submitQuickCapture({ text, toDaily: toDaily.checked });
+        input.value = "";
+      }
+
+      document.getElementById("btn-save").addEventListener("click", save);
+      document.getElementById("btn-cancel").addEventListener("click", () => {
+        window.wedocDesktop.closeQuickCapture();
+      });
+
+      window.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") window.wedocDesktop.closeQuickCapture();
+        if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+          e.preventDefault();
+          save();
+        }
+      });
+    </script>
+  </body>
+</html>

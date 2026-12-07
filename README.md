@@ -19,24 +19,26 @@
 
 ## Download WeDoc Desktop (macOS)
 
-Grab the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v2.0.0)** or **[getwedoc.github.io](https://getwedoc.github.io/)** — **no Docker or server required**:
+Grab the latest native macOS installer from **[Releases](https://github.com/getwedoc/wedoc/releases/tag/v2.5.0)** or **[getwedoc.github.io](https://getwedoc.github.io/)** — **no Docker or server required**:
 
 | Platform | Architecture | Download |
 | --- | --- | --- |
-| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-2.0.0-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0-arm64.dmg) |
-| macOS 12+ | Intel (x64) | [WeDoc-2.0.0.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.0.0/WeDoc-2.0.0.dmg) |
+| macOS 12+ | Apple Silicon (M1–M4) | [WeDoc-2.5.0-arm64.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.5.0/WeDoc-2.5.0-arm64.dmg) |
+| macOS 12+ | Intel (x64) | [WeDoc-2.5.0.dmg](https://github.com/getwedoc/wedoc/releases/download/v2.5.0/WeDoc-2.5.0.dmg) |
 
 > **First Launch on macOS (Unsigned Community Build):** After moving `WeDoc.app` to Applications, right-click `WeDoc.app` → **Open** once (or run `xattr -cr /Applications/WeDoc.app`).
 
 ---
 
-## Key Features (v2.0)
+## Key Features (v2.5)
 
-- **Zero-Setup Instant Local Workspace:** Double-click `WeDoc.app` and write immediately — works 100% offline with automatic Markdown mirrors in `~/Documents/WeDoc`. No Docker or login required.
-- **Visual Knowledge Graph (`⌘G`):** Interactive 60fps force-directed graph mapping every connected page across spaces with drag, zoom, space filters, and neighborhood highlighting.
-- **Bidirectional `[[Wikilinks]]` & Backlinks:** Live `[[` autocomplete, automatic linked mentions with snippets, ghost nodes for planned pages, and automatic link updates on rename.
-- **Hybrid Team Server Mode (`⌘⇧S`):** Connect anytime to a hosted or self-hosted WeDoc server for real-time multiplayer editing, comments, and Mermaid/Draw.io/Excalidraw diagrams.
-- **Fast Native macOS App:** Instant `⌘K` command palette, `/` slash command blocks, and 1-click Markdown export.
+- **Zero-Setup Instant Local Workspace:** Double-click `WeDoc.app` and write immediately — works 100% offline with automatic Markdown mirrors in `~/Documents/WeDoc`.
+- **Local LAN Wi-Fi Live Collaboration (`📡 Wi-Fi Share`):** Co-edit live over your local Wi-Fi with a 6-digit PIN and scannable QR code — zero cloud, zero internet, and zero install needed for guests on any device. Toggle Read-Only Presentation vs. Live Co-Edit anytime.
+- **Connected Knowledge (`⌘G`):** Interactive 60fps Visual Knowledge Graph (1-hop Local Focus, label toggle, PNG export), bidirectional `[[Wikilinks]]`, automatic **Unlinked Mentions** with 1-click linking, and 1-click **Outline → SVG Diagram** generation.
+- **Private AI (`⌘J`) + Built-In MCP Server:** Use free local **Ollama** or BYOK **Gemini / Claude / OpenAI** with Workspace RAG — plus a built-in **MCP Server** with 1-click setup for **Claude Code, Gemini CLI, Cursor, Antigravity, and Claude Desktop**.
+- **Native macOS Superpowers:** Menu Bar **Quick Capture** (`⌘⇧Space`), Side-by-Side **Split View** (`⌘\`), **Zen Focus Mode** (`⌘⇧F`), drag-and-drop images & Markdown files, and inline Voice Memos.
+- **Effortless Sharing & Templates:** 1-click export to **Styled PDF**, **Standalone Shareable HTML**, **Markdown**, or full **Space folders**, plus 5 starter templates and Daily Notes (`⌘D`).
+- **Roadmap — v3.0:** Optional WeDoc Cloud sync & hosted team workspaces.
 
 ---
 

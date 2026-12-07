@@ -3,13 +3,94 @@ const path = require("path");
 const crypto = require("crypto");
 
 const SPACE_COLORS = [
-  "#3b82f6", // blue
-  "#8b5cf6", // violet
-  "#10b981", // emerald
-  "#f59e0b", // amber
-  "#ec4899", // pink
-  "#06b6d4", // cyan
-  "#ef4444", // red
+  "#3b82f6",
+  "#8b5cf6",
+  "#10b981",
+  "#f59e0b",
+  "#ec4899",
+  "#06b6d4",
+  "#ef4444",
+];
+
+const TEMPLATES = [
+  {
+    id: "meeting-notes",
+    name: "Meeting Notes",
+    icon: "🗓️",
+    description: "Agenda, attendees, decisions, and action items",
+    buildContent: (dateStr) => `
+<p><strong>Date:</strong> ${dateStr} · <strong>Attendees:</strong> </p>
+<h2>Agenda</h2>
+<ul><li>Topic 1</li><li>Topic 2</li></ul>
+<h2>Key Decisions</h2>
+<div class="wd-callout"><span class="wd-callout-icon">✅</span><div>Record agreed decisions and rationale here.</div></div>
+<h2>Action Items</h2>
+<ul><li>[ ] Owner — Follow-up task</li><li>[ ] Owner — Next milestone</li></ul>
+    `.trim(),
+  },
+  {
+    id: "project-rfc",
+    name: "Project Brief / RFC",
+    icon: "📐",
+    description: "Problem statement, goals, architecture, and milestones",
+    buildContent: () => `
+<h2>Context &amp; Problem</h2>
+<p>Summarize the user problem and why solving it matters right now.</p>
+<h2>Goals &amp; Non-Goals</h2>
+<ul><li><strong>Goal:</strong> Clear measurable outcome</li><li><strong>Non-Goal:</strong> Out-of-scope item for v1</li></ul>
+<h2>Proposed Solution</h2>
+<p>Describe architecture, workflows, and link related specs with <code>[[Page Name]]</code>.</p>
+<h2>Milestones</h2>
+<ul><li>Phase 1 — Prototype &amp; validation</li><li>Phase 2 — Launch &amp; feedback</li></ul>
+    `.trim(),
+  },
+  {
+    id: "study-guide",
+    name: "Study & Research Notes",
+    icon: "🧠",
+    description: "Core concepts, key questions, and connected references",
+    buildContent: () => `
+<h2>Core Concepts</h2>
+<ul><li>Concept A — concise explanation</li><li>Concept B — how it connects to Concept A</li></ul>
+<h2>Summary in Own Words</h2>
+<blockquote>Explain the topic as simply as possible to verify understanding.</blockquote>
+<h2>Open Questions &amp; Links</h2>
+<ul><li>What needs deeper exploration?</li></ul>
+    `.trim(),
+  },
+  {
+    id: "weekly-review",
+    name: "Weekly Review",
+    icon: "🎯",
+    description: "Wins, blockers, and top 3 priorities for next week",
+    buildContent: (dateStr) => `
+<p><strong>Week of:</strong> ${dateStr}</p>
+<h2>Top Wins</h2>
+<ul><li>Completed key deliverable</li></ul>
+<h2>Lessons &amp; Blockers</h2>
+<ul><li>What slowed us down and how to fix it</li></ul>
+<h2>Next Week's Top 3 Priorities</h2>
+<ul><li>Priority 1</li><li>Priority 2</li><li>Priority 3</li></ul>
+    `.trim(),
+  },
+  {
+    id: "api-spec",
+    name: "Technical / API Spec",
+    icon: "🛠️",
+    description: "Endpoints, payloads, edge cases, and verification plan",
+    buildContent: () => `
+<h2>Overview</h2>
+<p>Service responsibility and consumer contracts.</p>
+<h2>Endpoint Contract</h2>
+<pre><code>POST /api/v1/resource
+{
+  "name": "example",
+  "enabled": true
+}</code></pre>
+<h2>Error Handling &amp; Verification</h2>
+<ul><li>Validate inputs and return structured 4xx errors</li><li>Automated integration test coverage</li></ul>
+    `.trim(),
+  },
 ];
 
 function slugify(text) {
@@ -26,20 +107,6 @@ function makeId(prefix = "pg") {
   return `${prefix}_${crypto.randomBytes(6).toString("hex")}`;
 }
 
-function stripHtmlToText(html) {
-  return String(html || "")
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<\/(p|div|li|h[1-6]|blockquote|pre)>/gi, "\n")
-    .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
-}
-
 function decodeHtmlEntities(str) {
   return String(str || "")
     .replace(/&nbsp;/g, " ")
@@ -50,11 +117,29 @@ function decodeHtmlEntities(str) {
     .replace(/&#39;/g, "'");
 }
 
+function escapeHtml(str) {
+  return String(str || "")
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function stripHtmlToText(html) {
+  return decodeHtmlEntities(
+    String(html || "")
+      .replace(/<br\s*\/?>/gi, "\n")
+      .replace(/<\/(p|div|li|h[1-6]|blockquote|pre)>/gi, "\n")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim(),
+  );
+}
+
 function extractWikilinks(textOrHtml) {
   const rawHtml = String(textOrHtml || "");
   const found = new Set();
 
-  // Match rendered wikilink chip data-target attributes first
   const attrRe = /data-wikilink="([^"]+)"/g;
   let m;
   while ((m = attrRe.exec(rawHtml)) !== null) {
@@ -62,7 +147,6 @@ function extractWikilinks(textOrHtml) {
     if (target) found.add(target);
   }
 
-  // Strip code/pre blocks so literal examples like `[[Page Name]]` aren't treated as links
   const withoutCode = rawHtml
     .replace(/<pre[^>]*>[\s\S]*?<\/pre>/gi, " ")
     .replace(/<code[^>]*>[\s\S]*?<\/code>/gi, " ");
@@ -89,7 +173,11 @@ function extractSnippet(textOrHtml, targetTitle) {
 
 function htmlToMarkdown(title, html) {
   let md = String(html || "");
+  md = md.replace(/<div[^>]*class="wd-diagram-block"[^>]*data-mermaid="([^"]*)"[^>]*>[\s\S]*?<\/div>\s*<\/div>/gi, (_, mmd) => {
+    return `\n\`\`\`mermaid\n${decodeHtmlEntities(mmd)}\n\`\`\`\n\n`;
+  });
   md = md.replace(/<span[^>]*data-wikilink="([^"]+)"[^>]*>.*?<\/span>/gi, "[[$1]]");
+  md = md.replace(/<img[^>]*src="([^"]+)"[^>]*alt="([^"]*)"[^>]*\/?>/gi, "![$2]($1)\n\n");
   md = md.replace(/<h1[^>]*>(.*?)<\/h1>/gi, "# $1\n\n");
   md = md.replace(/<h2[^>]*>(.*?)<\/h2>/gi, "## $1\n\n");
   md = md.replace(/<h3[^>]*>(.*?)<\/h3>/gi, "### $1\n\n");
@@ -112,27 +200,79 @@ function htmlToMarkdown(title, html) {
   md = md.replace(/<br\s*\/?>/gi, "\n");
   md = md.replace(/<\/(p|div)>/gi, "\n\n");
   md = md.replace(/<[^>]+>/g, "");
-  md = md
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&quot;/g, '"')
-    .replace(/\n{3,}/g, "\n\n")
-    .trim();
+  md = decodeHtmlEntities(md).replace(/\n{3,}/g, "\n\n").trim();
   return `# ${title}\n\n${md}\n`;
+}
+
+function buildStandaloneHtmlDocument(page, space, backlinks = []) {
+  const safeTitle = escapeHtml(page.title);
+  const safeSpace = escapeHtml(space?.name || "WeDoc");
+  const updated = new Date(page.updatedAt || Date.now()).toLocaleDateString(undefined, {
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+  });
+  const backlinkSection = backlinks.length
+    ? `<section class="backlinks"><h3>Connected Pages</h3><ul>${backlinks
+        .map((b) => `<li><strong>${escapeHtml(b.icon || "📄")} ${escapeHtml(b.title)}</strong> — ${escapeHtml(b.snippet || "")}</li>`)
+        .join("")}</ul></section>`
+    : "";
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${safeTitle} — WeDoc</title>
+  <style>
+    :root { --bg: #ffffff; --text: #0f172a; --muted: #64748b; --border: #e2e8f0; --code: #f1f5f9; --accent: #2563eb; --accent-soft: #eff6ff; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #0b0f19; --text: #f1f5f9; --muted: #94a3b8; --border: #1e293b; --code: #111827; --accent: #60a5fa; --accent-soft: rgba(59,130,246,0.14); }
+    }
+    @media print { :root { --bg: #ffffff; --text: #0f172a; --muted: #475569; --border: #cbd5e1; --code: #f8fafc; --accent: #1d4ed8; --accent-soft: #eff6ff; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", sans-serif; background: var(--bg); color: var(--text); line-height: 1.7; padding: 48px 24px 72px; }
+    article { max-width: 780px; margin: 0 auto; }
+    .meta { font-size: 13px; color: var(--muted); margin-bottom: 10px; display: flex; gap: 10px; align-items: center; }
+    h1.doc-title { margin: 0 0 26px; font-size: 36px; line-height: 1.15; letter-spacing: -0.03em; }
+    h1, h2, h3 { letter-spacing: -0.02em; }
+    h2 { margin-top: 28px; font-size: 22px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.88em; background: var(--code); padding: 2px 6px; border-radius: 5px; }
+    pre { background: var(--code); border: 1px solid var(--border); padding: 14px 16px; border-radius: 10px; overflow-x: auto; }
+    pre code { background: none; padding: 0; }
+    blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--accent); background: var(--accent-soft); border-radius: 0 8px 8px 0; }
+    .wd-callout { display: flex; gap: 10px; padding: 14px 16px; margin: 16px 0; border-radius: 10px; border: 1px solid var(--border); background: var(--accent-soft); }
+    .wd-wikilink { display: inline-block; padding: 1px 8px; border-radius: 6px; background: var(--accent-soft); color: var(--accent); font-weight: 600; font-size: 0.94em; }
+    .wd-diagram-block { margin: 18px 0; padding: 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--code); overflow-x: auto; }
+    .wd-diagram-block svg { max-width: 100%; height: auto; display: block; margin: 0 auto; }
+    img { max-width: 100%; border-radius: 10px; }
+    .backlinks { margin-top: 44px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 14px; color: var(--muted); }
+    footer { max-width: 780px; margin: 48px auto 0; padding-top: 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <article>
+    <div class="meta"><span>${escapeHtml(space?.icon || "📘")} ${safeSpace}</span><span>·</span><span>Updated ${updated}</span></div>
+    <h1 class="doc-title">${escapeHtml(page.icon || "📄")} ${safeTitle}</h1>
+    <div class="content">${page.content || ""}</div>
+    ${backlinkSection}
+  </article>
+  <footer>Exported with WeDoc · https://getwedoc.github.io/</footer>
+</body>
+</html>`;
 }
 
 class LocalVaultStore {
   constructor(vaultDir) {
     this.vaultDir = vaultDir;
     this.metaDir = path.join(vaultDir, ".wedoc");
+    this.assetsDir = path.join(this.metaDir, "assets");
     this.dbFile = path.join(this.metaDir, "vault.json");
     this.ensureInitialized();
   }
 
   ensureInitialized() {
-    fs.mkdirSync(this.metaDir, { recursive: true });
+    fs.mkdirSync(this.assetsDir, { recursive: true });
     if (!fs.existsSync(this.dbFile)) {
       const seed = this.createStarterVault();
       this.saveData(seed);
@@ -154,14 +294,15 @@ class LocalVaultStore {
         icon: "📘",
         favorite: true,
         content: `
-<p>Welcome to <strong>WeDoc</strong> — your fast, private, offline-first knowledge base with a built-in visual knowledge graph. No Docker, no terminal, no sign-up required.</p>
+<p>Welcome to <strong>WeDoc</strong> — your fast, private, offline-first knowledge base with a built-in visual knowledge graph, private AI assistant, MCP integration, and instant LAN Wi-Fi collaboration. No Docker, no terminal, no sign-up required.</p>
 <div class="wd-callout"><span class="wd-callout-icon">✨</span><div><strong>Zero setup, 100% yours:</strong> Every page you write here is saved locally in <code>~/Documents/WeDoc</code> as clean portable Markdown, ready whenever you are.</div></div>
 <h2>Explore Your Connected Workspace</h2>
 <ul>
-  <li>Read the <span class="wd-wikilink" data-wikilink="Quick Start Guide" contenteditable="false">Quick Start Guide</span> to master slash commands and shortcuts.</li>
-  <li>Press <code>⌘G</code> or open <span class="wd-wikilink" data-wikilink="Knowledge Graph" contenteditable="false">Knowledge Graph</span> to visualize how your notes connect.</li>
-  <li>Explore <span class="wd-wikilink" data-wikilink="Project Ideas" contenteditable="false">Project Ideas</span> to see cross-space linking and backlinks in action.</li>
-  <li>Ready to collaborate with a team? See <span class="wd-wikilink" data-wikilink="Team Sync &amp; Self-Hosting" contenteditable="false">Team Sync &amp; Self-Hosting</span> or press <code>⌘⇧S</code>.</li>
+  <li>Read the <span class="wd-wikilink" data-wikilink="Quick Start Guide" contenteditable="false">Quick Start Guide</span> to master slash commands, Split View, Zen Mode, and Quick Capture.</li>
+  <li>Press <code>⌘G</code> or open <span class="wd-wikilink" data-wikilink="Knowledge Graph" contenteditable="false">Knowledge Graph</span> to visualize how your notes connect and discover unlinked mentions.</li>
+  <li>Try <strong>LAN Wi-Fi Share</strong> in the top bar to co-edit live with anyone on the same Wi-Fi — zero cloud needed.</li>
+  <li>Press <code>⌘J</code> for the private <strong>AI Assistant</strong> (Ollama, Gemini, Claude, OpenAI) or copy your <strong>MCP config</strong> for Claude Code &amp; Gemini CLI.</li>
+  <li>Explore <span class="wd-wikilink" data-wikilink="Project Ideas" contenteditable="false">Project Ideas</span> to see cross-space linking and Outline → Diagram in action.</li>
 </ul>
 <h2>Try Creating a Link Right Now</h2>
 <p>Type <code>[[</code> anywhere on this page to link to an existing note or spin up a brand-new connected page on the fly.</p>
@@ -182,12 +323,14 @@ class LocalVaultStore {
 <ul>
   <li><code>⌘K</code> — Instant Search &amp; Command Palette across all spaces</li>
   <li><code>⌘G</code> — Toggle the interactive <span class="wd-wikilink" data-wikilink="Knowledge Graph" contenteditable="false">Knowledge Graph</span></li>
-  <li><code>[[</code> — Insert a bidirectional wikilink to any page</li>
-  <li><code>/</code> — Open the Slash Command block menu (headings, callouts, checklists, code)</li>
-  <li><code>⌘N</code> — Create a new page in the current space</li>
-  <li><code>⌘⇧S</code> — Switch between Local Workspace and a <span class="wd-wikilink" data-wikilink="Team Sync &amp; Self-Hosting" contenteditable="false">Team Sync &amp; Self-Hosting</span> server</li>
+  <li><code>⌘J</code> — Open Private AI Assistant (Ollama + BYOK + MCP)</li>
+  <li><code>⌘\\</code> — Toggle Side-by-Side Split View (or <code>⌥+Click</code> any wikilink)</li>
+  <li><code>⌘⇧F</code> — Toggle distraction-free Zen Focus Mode</li>
+  <li><code>⌘⇧Space</code> — Global macOS Quick Capture scratchpad from any app</li>
+  <li><code>⌘D</code> — Open or create Today's Daily Note</li>
+  <li><code>[[</code> — Insert a bidirectional wikilink · <code>/</code> — Open Slash Block Menu</li>
 </ul>
-<blockquote>Tip: Scroll to the bottom of any page to inspect <strong>Backlinks</strong> — every note that mentions this page appears automatically.</blockquote>
+<blockquote>Tip: Click <strong>Outline → Diagram</strong> in the toolbar to convert any page's headings and bullets into a crisp flowchart or mindmap automatically.</blockquote>
 <p>Return to <span class="wd-wikilink" data-wikilink="Welcome to WeDoc" contenteditable="false">Welcome to WeDoc</span> or jump into <span class="wd-wikilink" data-wikilink="Product Roadmap" contenteditable="false">Product Roadmap</span>.</p>
         `.trim(),
         createdAt: now,
@@ -205,9 +348,9 @@ class LocalVaultStore {
 <h2>How the Graph Works</h2>
 <ul>
   <li><strong>Node size</strong> scales automatically with how many connections a page has.</li>
-  <li><strong>Colors</strong> represent different Spaces so you can spot cross-team or cross-project bridges immediately.</li>
-  <li><strong>Hover</strong> any node to highlight its direct neighborhood; <strong>click</strong> any node to open the page.</li>
-  <li><strong>Drag, pan &amp; zoom</strong> freely — the physics engine runs 100% locally at 60fps.</li>
+  <li><strong>Colors</strong> represent different Spaces so you can spot cross-team bridges immediately.</li>
+  <li><strong>Unlinked Mentions</strong> automatically surface pages that mention this title in plain text so you can link them in 1 click.</li>
+  <li><strong>Local Focus &amp; PNG Export:</strong> Filter to 1-hop neighbors around the active page or export the graph as a PNG image.</li>
 </ul>
 <div class="wd-callout"><span class="wd-callout-icon">🔗</span><div>Notice how this page links to <span class="wd-wikilink" data-wikilink="Welcome to WeDoc" contenteditable="false">Welcome to WeDoc</span>, <span class="wd-wikilink" data-wikilink="Project Ideas" contenteditable="false">Project Ideas</span>, and <span class="wd-wikilink" data-wikilink="Product Roadmap" contenteditable="false">Product Roadmap</span> — press <code>⌘G</code> to watch those bridges light up!</div></div>
         `.trim(),
@@ -215,20 +358,22 @@ class LocalVaultStore {
         updatedAt: now,
       },
       {
-        id: "pg_team",
+        id: "pg_lan",
         spaceId: spaceWelcome,
         parentId: null,
-        title: "Team Sync & Self-Hosting",
-        icon: "🌐",
+        title: "LAN Wi-Fi Collaboration",
+        icon: "📡",
         favorite: false,
         content: `
-<p>WeDoc works in <strong>Hybrid Mode</strong>: write locally with zero friction, and switch to a collaborative WeDoc server whenever you want real-time multiplayer editing with your team.</p>
-<h2>Connecting a Team Server</h2>
-<p>Press <code>⌘⇧S</code> (or click <strong>Team Server</strong> in the bottom-left sidebar) and enter your organization's WeDoc URL — or connect to a local server running on <code>http://localhost:3000</code>.</p>
-<pre><code># Optional: self-host a team server with Docker
-git clone https://github.com/getwedoc/wedoc.git
-cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
-<p>Back to <span class="wd-wikilink" data-wikilink="Welcome to WeDoc" contenteditable="false">Welcome to WeDoc</span> · See <span class="wd-wikilink" data-wikilink="Quick Start Guide" contenteditable="false">Quick Start Guide</span>.</p>
+<p>Collaborate with anyone on the same Wi-Fi network without creating accounts, paying for cloud seats, or setting up Docker.</p>
+<h2>How to Co-Edit Over Local Wi-Fi</h2>
+<ul>
+  <li>Click <strong>📡 Wi-Fi Share</strong> in the top bar to start your instant local session.</li>
+  <li>Share the local URL, 6-digit PIN, or scannable QR code with teammates on the same Wi-Fi.</li>
+  <li>Teammates open it in any browser (Mac, Windows, iPad, phone) — edits sync live over WebSockets straight into your WeDoc workspace.</li>
+  <li>Toggle between <strong>Live Co-Edit</strong> and <strong>Read-Only Presentation</strong> mode anytime.</li>
+</ul>
+<p>Back to <span class="wd-wikilink" data-wikilink="Welcome to WeDoc" contenteditable="false">Welcome to WeDoc</span> · Also explore <span class="wd-wikilink" data-wikilink="Quick Start Guide" contenteditable="false">Quick Start Guide</span>.</p>
         `.trim(),
         createdAt: now,
         updatedAt: now,
@@ -241,12 +386,12 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
         icon: "🚀",
         favorite: false,
         content: `
-<p>Use spaces to keep personal notes, research, and team specs organized while still linking freely across boundaries.</p>
+<p>Use spaces to keep personal notes, research, and team specs organized while still linking freely across boundaries. Notice how mentioning Knowledge Graph in plain text shows up as an Unlinked Mention automatically!</p>
 <h2>Active Brainstorm</h2>
 <ul>
-  <li>Build a connected research hub using the <span class="wd-wikilink" data-wikilink="Knowledge Graph" contenteditable="false">Knowledge Graph</span></li>
-  <li>Draft Q3 milestones inside <span class="wd-wikilink" data-wikilink="Product Roadmap" contenteditable="false">Product Roadmap</span></li>
-  <li>Export polished Markdown specs to share with stakeholders</li>
+  <li>Turn outlines into visual diagrams using Outline → Diagram</li>
+  <li>Draft milestones inside <span class="wd-wikilink" data-wikilink="Product Roadmap" contenteditable="false">Product Roadmap</span></li>
+  <li>Share specs instantly via PDF, standalone HTML, or <span class="wd-wikilink" data-wikilink="LAN Wi-Fi Collaboration" contenteditable="false">LAN Wi-Fi Collaboration</span></li>
 </ul>
 <p>Linked from <span class="wd-wikilink" data-wikilink="Welcome to WeDoc" contenteditable="false">Welcome to WeDoc</span>.</p>
         `.trim(),
@@ -261,12 +406,12 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
         icon: "🗺️",
         favorite: false,
         content: `
-<p>Track key initiatives and connect specs back to <span class="wd-wikilink" data-wikilink="Project Ideas" contenteditable="false">Project Ideas</span> and <span class="wd-wikilink" data-wikilink="Team Sync &amp; Self-Hosting" contenteditable="false">Team Sync &amp; Self-Hosting</span>.</p>
-<h2>Upcoming Milestones</h2>
+<p>Track key initiatives and connect specs back to <span class="wd-wikilink" data-wikilink="Project Ideas" contenteditable="false">Project Ideas</span> and <span class="wd-wikilink" data-wikilink="LAN Wi-Fi Collaboration" contenteditable="false">LAN Wi-Fi Collaboration</span>.</p>
+<h2>Release Milestones</h2>
 <ul>
-  <li><strong>v2.0:</strong> Instant Offline Local Workspace + Visual Knowledge Graph &amp; <code>[[Wikilinks]]</code></li>
-  <li><strong>v2.1:</strong> Local Ollama &amp; BYOK AI Assistant + Menu Bar Quick Capture</li>
-  <li><strong>v2.2:</strong> 1-Click Local-to-Server Space Sync</li>
+  <li><strong>v2.0:</strong> Zero-Setup Local Workspace + Visual Knowledge Graph &amp; Wikilinks</li>
+  <li><strong>v2.5:</strong> Outline→Diagram, Unlinked Mentions, Private AI (Ollama + BYOK + MCP), Quick Capture, Split View, Zen Mode, PDF/HTML Export &amp; LAN Wi-Fi Live Co-Editing</li>
+  <li><strong>v3.0:</strong> Optional WeDoc Cloud Sync &amp; Hosted Team Workspaces</li>
 </ul>
         `.trim(),
         createdAt: now,
@@ -275,7 +420,7 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     ];
 
     return {
-      version: 2,
+      version: 3,
       spaces: [
         {
           id: spaceWelcome,
@@ -335,6 +480,15 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     }
   }
 
+  getTemplates() {
+    return TEMPLATES.map((t) => ({
+      id: t.id,
+      name: t.name,
+      icon: t.icon,
+      description: t.description,
+    }));
+  }
+
   getState() {
     const data = this.loadData();
     return {
@@ -342,6 +496,7 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
       spaces: data.spaces,
       pages: data.pages,
       lastPageId: data.lastPageId,
+      templates: this.getTemplates(),
       graph: this.buildGraph(data),
     };
   }
@@ -356,6 +511,8 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     const degree = new Map();
     const backlinksByPageId = {};
     const outgoingByPageId = {};
+    const unlinkedMentionsByPageId = {};
+    const linkedPairs = new Set();
     const edges = [];
     const ghostNodesMap = new Map();
 
@@ -363,6 +520,7 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
       degree.set(p.id, 0);
       backlinksByPageId[p.id] = [];
       outgoingByPageId[p.id] = [];
+      unlinkedMentionsByPageId[p.id] = [];
     }
 
     for (const page of data.pages) {
@@ -381,6 +539,7 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
             target: targetPage.id,
             unresolved: false,
           });
+          linkedPairs.add(`${page.id}->${targetPage.id}`);
           degree.set(page.id, (degree.get(page.id) || 0) + 1);
           degree.set(targetPage.id, (degree.get(targetPage.id) || 0) + 1);
 
@@ -430,6 +589,32 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
       }
     }
 
+    // Detect Unlinked Mentions (plain text mentions of another page's title without [[wikilink]])
+    for (const sourcePage of data.pages) {
+      const strippedHtml = String(sourcePage.content || "")
+        .replace(/<span[^>]*data-wikilink="[^"]+"[^>]*>.*?<\/span>/gi, " ")
+        .replace(/<pre[^>]*>[\s\S]*?<\/pre>/gi, " ")
+        .replace(/<code[^>]*>[\s\S]*?<\/code>/gi, " ");
+      const plain = stripHtmlToText(strippedHtml);
+      const plainLower = plain.toLowerCase();
+
+      for (const targetPage of data.pages) {
+        if (targetPage.id === sourcePage.id) continue;
+        if (linkedPairs.has(`${sourcePage.id}->${targetPage.id}`)) continue;
+        const t = targetPage.title.trim();
+        if (t.length < 4) continue; // Avoid noisy short word false positives
+        const idx = plainLower.indexOf(t.toLowerCase());
+        if (idx !== -1) {
+          unlinkedMentionsByPageId[targetPage.id].push({
+            sourcePageId: sourcePage.id,
+            title: sourcePage.title,
+            icon: sourcePage.icon,
+            snippet: extractSnippet(plain, t),
+          });
+        }
+      }
+    }
+
     const nodes = data.pages.map((p) => {
       const sp = spaceById.get(p.spaceId);
       return {
@@ -453,7 +638,27 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
       edges,
       backlinksByPageId,
       outgoingByPageId,
+      unlinkedMentionsByPageId,
     };
+  }
+
+  linkUnlinkedMention({ sourcePageId, targetTitle }) {
+    const data = this.loadData();
+    const source = data.pages.find((p) => p.id === sourcePageId);
+    if (!source) throw new Error("Source page not found");
+    const escaped = targetTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Replace first plain-text occurrence outside HTML tags
+    const re = new RegExp(`(?![^<]*>)(${escaped})`, "i");
+    const chip = `<span class="wd-wikilink" data-wikilink="${escapeHtml(targetTitle)}" contenteditable="false">${escapeHtml(targetTitle)}</span>`;
+    const next = source.content.replace(re, chip);
+    if (next !== source.content) {
+      source.content = next;
+      source.updatedAt = new Date().toISOString();
+      this.saveData(data);
+      const sp = data.spaces.find((s) => s.id === source.spaceId);
+      this.syncPageMarkdown(sp, source);
+    }
+    return this.getState();
   }
 
   createSpace({ name, icon = "📁", color }) {
@@ -485,19 +690,34 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     return this.getState();
   }
 
-  createPage({ spaceId, parentId = null, title = "Untitled Page", icon = "📄", content = "" }) {
+  createPage({ spaceId, parentId = null, title = "Untitled Page", icon = "📄", content = "", templateId = null }) {
     const data = this.loadData();
     const targetSpace =
       data.spaces.find((s) => s.id === spaceId) || data.spaces[0];
     const now = new Date().toISOString();
+    const dateStr = now.slice(0, 10);
+
+    let finalTitle = String(title || "Untitled Page").trim() || "Untitled Page";
+    let finalIcon = icon;
+    let finalContent = content || "<p></p>";
+
+    if (templateId) {
+      const tpl = TEMPLATES.find((t) => t.id === templateId);
+      if (tpl) {
+        if (finalTitle === "Untitled Page") finalTitle = `${tpl.name} (${dateStr})`;
+        finalIcon = tpl.icon;
+        finalContent = tpl.buildContent(dateStr);
+      }
+    }
+
     const page = {
       id: makeId("pg"),
       spaceId: targetSpace.id,
       parentId,
-      title: String(title || "Untitled Page").trim() || "Untitled Page",
-      icon,
+      title: finalTitle,
+      icon: finalIcon,
       favorite: false,
-      content: content || "<p></p>",
+      content: finalContent,
       createdAt: now,
       updatedAt: now,
     };
@@ -506,6 +726,101 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     this.saveData(data);
     this.syncPageMarkdown(targetSpace, page);
     return { page, state: this.getState() };
+  }
+
+  getOrCreateDailyNote() {
+    const data = this.loadData();
+    const today = new Date().toISOString().slice(0, 10);
+    const title = `Daily Note — ${today}`;
+    const existing = data.pages.find((p) => p.title === title);
+    if (existing) {
+      data.lastPageId = existing.id;
+      this.saveData(data);
+      return { page: existing, state: this.getState() };
+    }
+
+    let dailySpace = data.spaces.find((s) => s.name === "Daily Notes");
+    if (!dailySpace) {
+      dailySpace = {
+        id: makeId("sp"),
+        name: "Daily Notes",
+        icon: "📅",
+        color: "#10b981",
+        createdAt: new Date().toISOString(),
+      };
+      data.spaces.push(dailySpace);
+    }
+
+    const now = new Date().toISOString();
+    const page = {
+      id: makeId("pg"),
+      spaceId: dailySpace.id,
+      parentId: null,
+      title,
+      icon: "📅",
+      favorite: false,
+      content: `
+<p><strong>${new Date().toLocaleDateString(undefined, { weekday: "long", year: "numeric", month: "long", day: "numeric" })}</strong></p>
+<h2>Top Focus Today</h2>
+<ul><li>[ ] Most important task</li><li>[ ] Secondary priority</li></ul>
+<h2>Notes &amp; Quick Captures</h2>
+<p>Jot ideas here or capture from anywhere with <code>⌘⇧Space</code>.</p>
+      `.trim(),
+      createdAt: now,
+      updatedAt: now,
+    };
+    data.pages.push(page);
+    data.lastPageId = page.id;
+    this.saveData(data);
+    this.syncPageMarkdown(dailySpace, page);
+    return { page, state: this.getState() };
+  }
+
+  appendQuickCapture({ text, toDaily = true }) {
+    const clean = String(text || "").trim();
+    if (!clean) throw new Error("Nothing to capture.");
+
+    let targetPage;
+    if (toDaily) {
+      targetPage = this.getOrCreateDailyNote().page;
+    } else {
+      const data = this.loadData();
+      let inbox = data.pages.find((p) => p.title === "Quick Capture Inbox");
+      if (!inbox) {
+        inbox = this.createPage({
+          spaceId: data.spaces[0].id,
+          title: "Quick Capture Inbox",
+          icon: "⚡",
+          content: "<p>Fast thoughts captured via <code>⌘⇧Space</code>.</p>",
+        }).page;
+      }
+      targetPage = inbox;
+    }
+
+    const data = this.loadData();
+    const page = data.pages.find((p) => p.id === targetPage.id);
+    const stamp = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    // Convert any [[Page]] typed in quick capture into wikilink chips
+    const rendered = escapeHtml(clean).replace(
+      /\[\[([^\]]+)\]\]/g,
+      (_, t) => `<span class="wd-wikilink" data-wikilink="${t}" contenteditable="false">${t}</span>`,
+    );
+    page.content = `${page.content || ""}\n<p><strong>${stamp}</strong> — ${rendered}</p>`;
+    page.updatedAt = new Date().toISOString();
+    this.saveData(data);
+    const sp = data.spaces.find((s) => s.id === page.spaceId);
+    this.syncPageMarkdown(sp, page);
+    return { page, state: this.getState() };
+  }
+
+  saveMediaAsset({ filename, base64Data, mimeType }) {
+    fs.mkdirSync(this.assetsDir, { recursive: true });
+    const ext = path.extname(filename || "") || (mimeType?.includes("webm") ? ".webm" : ".png");
+    const safeName = `${Date.now()}-${slugify(path.basename(filename || "asset", ext))}${ext}`;
+    const fullPath = path.join(this.assetsDir, safeName);
+    const cleanB64 = String(base64Data || "").replace(/^data:[^;]+;base64,/, "");
+    fs.writeFileSync(fullPath, Buffer.from(cleanB64, "base64"));
+    return { filePath: fullPath, fileUrl: `file://${fullPath}`, filename: safeName };
   }
 
   updatePage({ id, title, icon, content, favorite, spaceId }) {
@@ -522,7 +837,6 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     page.updatedAt = new Date().toISOString();
     data.lastPageId = page.id;
 
-    // Auto-update wikilinks across other pages when a page is renamed!
     if (typeof title === "string" && oldTitle && oldTitle !== page.title) {
       const escapedOld = oldTitle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       const attrRe = new RegExp(`data-wikilink="${escapedOld}"`, "gi");
@@ -552,7 +866,6 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
 
   deletePage(pageId) {
     const data = this.loadData();
-    // Re-parent children to root so nothing is orphaned
     for (const p of data.pages) {
       if (p.parentId === pageId) p.parentId = null;
     }
@@ -571,6 +884,44 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
     return { ok: true };
   }
 
+  searchPages(query, limit = 8) {
+    const data = this.loadData();
+    const q = String(query || "").trim().toLowerCase();
+    const tokens = q.split(/\s+/).filter((t) => t.length > 1);
+    const spaceById = new Map(data.spaces.map((s) => [s.id, s]));
+
+    const scored = data.pages.map((p) => {
+      const plain = stripHtmlToText(p.content);
+      const titleLower = p.title.toLowerCase();
+      const bodyLower = plain.toLowerCase();
+      let score = 0;
+      if (!q) score = 1;
+      else {
+        if (titleLower.includes(q)) score += 10;
+        if (bodyLower.includes(q)) score += 5;
+        for (const tok of tokens) {
+          if (titleLower.includes(tok)) score += 4;
+          if (bodyLower.includes(tok)) score += 1.5;
+        }
+      }
+      return {
+        id: p.id,
+        title: p.title,
+        icon: p.icon,
+        spaceId: p.spaceId,
+        spaceName: spaceById.get(p.spaceId)?.name || "General",
+        score,
+        excerpt: plain.slice(0, 600),
+        updatedAt: p.updatedAt,
+      };
+    });
+
+    return scored
+      .filter((r) => r.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit);
+  }
+
   exportPageMarkdown(pageId) {
     const data = this.loadData();
     const page = data.pages.find((p) => p.id === pageId);
@@ -580,6 +931,25 @@ cd wedoc &amp;&amp; docker compose up -d --build</code></pre>
       markdown: htmlToMarkdown(page.title, page.content),
     };
   }
+
+  exportPageHtml(pageId) {
+    const data = this.loadData();
+    const page = data.pages.find((p) => p.id === pageId);
+    if (!page) throw new Error("Page not found");
+    const space = data.spaces.find((s) => s.id === page.spaceId);
+    const graph = this.buildGraph(data);
+    return {
+      filename: `${slugify(page.title)}.html`,
+      html: buildStandaloneHtmlDocument(page, space, graph.backlinksByPageId[page.id] || []),
+    };
+  }
 }
 
-module.exports = { LocalVaultStore, htmlToMarkdown, stripHtmlToText };
+module.exports = {
+  LocalVaultStore,
+  TEMPLATES,
+  htmlToMarkdown,
+  stripHtmlToText,
+  escapeHtml,
+  buildStandaloneHtmlDocument,
+};
