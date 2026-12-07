@@ -110,7 +110,7 @@
     "win": {
       "icon": "build/icon.ico",
       "artifactName": "${productName}-${version}-${arch}.${ext}",
-      "signAndEditExecutable": false,
+      "signExecutable": false,
       "target": [
         {
           "target": "appx",

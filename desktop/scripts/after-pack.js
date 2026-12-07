@@ -2,11 +2,97 @@ const { execFileSync } = require("child_process");
 const fs = require("fs");
 const path = require("path");
 
+/**
+ * Recursively copy a directory into plain real directories and files with ZERO
+ * symlinks or Windows NTFS junctions (required by Microsoft MakeAppx / MSIX).
+ */
+function copyDirResolved(src, dst, activeRealPaths = new Set()) {
+  let realSrc;
+  try {
+    realSrc = fs.realpathSync(src);
+  } catch {
+    return; // Skip dangling symlink
+  }
+  if (activeRealPaths.has(realSrc)) {
+    return; // Prevent symlink cycles
+  }
+  const stat = fs.statSync(realSrc);
+  if (!stat.isDirectory()) {
+    fs.mkdirSync(path.dirname(dst), { recursive: true });
+    fs.copyFileSync(realSrc, dst);
+    return;
+  }
+
+  activeRealPaths.add(realSrc);
+  fs.mkdirSync(dst, { recursive: true });
+  for (const entry of fs.readdirSync(realSrc)) {
+    if (entry === ".bin") continue; // CLI shims are unused at runtime and contain junctions
+    const childSrc = path.join(realSrc, entry);
+    const childDst = path.join(dst, entry);
+    let childLstat;
+    try {
+      childLstat = fs.lstatSync(childSrc);
+    } catch {
+      continue;
+    }
+    if (childLstat.isSymbolicLink()) {
+      let targetReal;
+      try {
+        targetReal = fs.realpathSync(childSrc);
+      } catch {
+        continue;
+      }
+      const targetStat = fs.statSync(targetReal);
+      if (targetStat.isDirectory()) {
+        copyDirResolved(targetReal, childDst, activeRealPaths);
+      } else if (targetStat.isFile()) {
+        fs.copyFileSync(targetReal, childDst);
+      }
+    } else if (childLstat.isDirectory()) {
+      copyDirResolved(childSrc, childDst, activeRealPaths);
+    } else if (childLstat.isFile()) {
+      fs.copyFileSync(childSrc, childDst);
+    }
+  }
+  activeRealPaths.delete(realSrc);
+}
+
+/**
+ * Strip any remaining symlinks/junctions inside a packaged Windows resources tree
+ * by materializing them into real files/directories so MakeAppx never fails.
+ */
+function materializeAllSymlinksInPlace(rootDir) {
+  if (!fs.existsSync(rootDir)) return;
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir)) {
+      const full = path.join(dir, entry);
+      let lstat;
+      try {
+        lstat = fs.lstatSync(full);
+      } catch {
+        continue;
+      }
+      if (lstat.isSymbolicLink()) {
+        let targetReal = null;
+        try {
+          targetReal = fs.realpathSync(full);
+        } catch {}
+        fs.rmSync(full, { recursive: true, force: true });
+        if (targetReal && fs.existsSync(targetReal)) {
+          copyDirResolved(targetReal, full);
+        }
+      } else if (lstat.isDirectory()) {
+        walk(full);
+      }
+    }
+  };
+  walk(rootDir);
+}
+
 function copyNodeModulesDir(src, dst, platformName) {
   fs.rmSync(dst, { recursive: true, force: true });
   if (platformName === "win32" || process.platform === "win32") {
-    // Windows MSIX/NSIS: dereference symlinks so makeappx & NTFS never fail on symlinked pnpm entries
-    fs.cpSync(src, dst, { recursive: true, dereference: true });
+    copyDirResolved(src, dst);
   } else {
     execFileSync("cp", ["-a", src, dst], { stdio: "inherit" });
   }
@@ -69,8 +155,11 @@ exports.default = async function afterPack(context) {
     }
   }
 
-  // Ensure embedded Postgres & Redis binaries are executable on macOS and Linux
-  if (platformName !== "win32") {
+  if (platformName === "win32") {
+    // Guarantee zero symlinks/junctions anywhere under resources/ before MakeAppx runs
+    materializeAllSymlinksInPlace(resourcesDir);
+  } else {
+    // Ensure embedded Postgres & Redis binaries are executable on macOS and Linux
     ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "redis-server"));
     ensureExecutableRecursive(path.join(resourcesDir, "runtime-bins", "postgres", "bin"));
   }
