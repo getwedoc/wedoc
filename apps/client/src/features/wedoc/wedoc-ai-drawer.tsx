@@ -998,6 +998,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                     ].slice(-10)
                   : prev.visited;
               return {
+                ...prev,
                 url: b.url || prev.url,
                 title: b.title || prev.title,
                 aiActive: true,
@@ -1229,19 +1230,89 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
 
         {/* Responsive Split Shell: Left = Live Research Browser (when open), Right = AI & MCP */}
         <ErrorBoundary
-          fallbackRender={({ resetErrorBoundary }) => (
-            <Stack p="lg" align="center" justify="center" style={{ flex: 1 }}>
-              <Text size="sm" fw={700}>
-                WeDoc AI Panel recovered from a display error
-              </Text>
-              <Text size="xs" c="dimmed" ta="center">
-                Your chat history and workspace documents are safe.
-              </Text>
-              <Button size="xs" radius="xl" onClick={resetErrorBoundary}>
-                Reload AI Panel
-              </Button>
-            </Stack>
-          )}
+          fallbackRender={({ error, resetErrorBoundary }) => {
+            const errMsg =
+              error instanceof Error
+                ? error.message
+                : typeof error === "string"
+                  ? error
+                  : "";
+            return (
+            <Box
+              style={{
+                flex: 1,
+                position: "relative",
+                display: "flex",
+                flexDirection: "column",
+                minHeight: 0,
+              }}
+            >
+              <ActionIcon
+                size="md"
+                radius="md"
+                variant="subtle"
+                color={isDark ? "gray" : "dark"}
+                onClick={() => {
+                  setBrowserOpen(false);
+                  resetErrorBoundary();
+                  onClose();
+                }}
+                aria-label="Close AI panel"
+                style={{ position: "absolute", top: 12, right: 12, zIndex: 10 }}
+              >
+                <IconX size={16} />
+              </ActionIcon>
+              <Stack p="xl" align="center" justify="center" gap="xs" style={{ flex: 1 }}>
+                <Text size="sm" fw={700}>
+                  WeDoc AI Panel recovered from a display error
+                </Text>
+                <Text size="xs" c="dimmed" ta="center" maw={340}>
+                  Your chat history and workspace documents are safe.
+                </Text>
+                {errMsg && (
+                  <Code fz={11} maw={380} style={{ whiteSpace: "pre-wrap", wordBreak: "break-word" }}>
+                    {errMsg.slice(0, 220)}
+                  </Code>
+                )}
+                <Group gap="xs" mt="xs">
+                  <Button
+                    size="xs"
+                    radius="xl"
+                    onClick={() => {
+                      setBrowserOpen(false);
+                      setMobilePane("ai");
+                      setShowHistoryPane(false);
+                      setBrowserState({
+                        url: "",
+                        title: "WeDoc Research Activity",
+                        aiActive: false,
+                        aiActivityLabel: "",
+                        liveFrame: null,
+                        activityLog: [],
+                        visited: [],
+                      });
+                      resetErrorBoundary();
+                    }}
+                  >
+                    Reload AI Panel
+                  </Button>
+                  <Button
+                    size="xs"
+                    radius="xl"
+                    variant="default"
+                    onClick={() => {
+                      setBrowserOpen(false);
+                      resetErrorBoundary();
+                      onClose();
+                    }}
+                  >
+                    Close
+                  </Button>
+                </Group>
+              </Stack>
+            </Box>
+            );
+          }}
         >
         <Box
           style={{
@@ -1263,45 +1334,127 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 paddingLeft: 8,
               }}
             >
-              <WedocAiBrowserPanel
-                ref={browserRef}
-                state={browserState}
-                onNavigate={(url, title) =>
-                  setBrowserState((prev) => ({
-                    ...prev,
-                    url,
-                    title: title || prev.title,
-                  }))
-                }
-                onAskAiAboutPage={(info) => {
-                  setAttachedBrowserContext(info);
-                  setActiveTab("chat");
-                  setMobilePane("ai");
-                  setPrompt(`Summarize and save key takeaways from "${info.title}"`);
+              <ErrorBoundary
+                fallbackRender={({ error, resetErrorBoundary }) => {
+                  const errMsg =
+                    error instanceof Error
+                      ? error.message
+                      : typeof error === "string"
+                        ? error
+                        : "";
+                  return (
+                  <Box
+                    style={{
+                      flex: 1,
+                      position: "relative",
+                      display: "flex",
+                      flexDirection: "column",
+                      borderRight: isDark
+                        ? "1px solid rgba(255,255,255,0.1)"
+                        : "1px solid rgba(15,23,42,0.09)",
+                    }}
+                  >
+                    <ActionIcon
+                      size="sm"
+                      radius="md"
+                      variant="subtle"
+                      color={isDark ? "gray" : "dark"}
+                      onClick={() => {
+                        setBrowserOpen(false);
+                        setMobilePane("ai");
+                        resetErrorBoundary();
+                      }}
+                      aria-label="Close Research Browser"
+                      style={{ position: "absolute", top: 10, right: 10, zIndex: 10 }}
+                    >
+                      <IconX size={15} />
+                    </ActionIcon>
+                    <Stack p="lg" align="center" justify="center" gap="xs" style={{ flex: 1 }}>
+                      <Text size="sm" fw={700}>
+                        Research Browser recovered from an error
+                      </Text>
+                      {errMsg && (
+                        <Text size="xs" c="dimmed" ta="center" maw={320}>
+                          {errMsg.slice(0, 180)}
+                        </Text>
+                      )}
+                      <Group gap="xs" mt={4}>
+                        <Button
+                          size="xs"
+                          radius="xl"
+                          onClick={() => {
+                            setBrowserState((prev) => ({
+                              ...prev,
+                              url: "",
+                              title: "WeDoc Research Activity",
+                              aiActive: false,
+                              liveFrame: null,
+                            }));
+                            resetErrorBoundary();
+                          }}
+                        >
+                          Reset Browser
+                        </Button>
+                        <Button
+                          size="xs"
+                          radius="xl"
+                          variant="default"
+                          onClick={() => {
+                            setBrowserOpen(false);
+                            setMobilePane("ai");
+                            resetErrorBoundary();
+                          }}
+                        >
+                          Close Browser
+                        </Button>
+                      </Group>
+                    </Stack>
+                  </Box>
+                  );
                 }}
-                onSavedPage={(navPath) => {
-                  queryClient.invalidateQueries();
-                  navigate(navPath);
-                }}
-                onScreenshotCaptured={(shot) => {
-                  setMessages((prev) => [
-                    ...prev,
-                    {
-                      role: "assistant",
-                      content: `Captured screenshot and saved to workspace Downloads:\n\n![${shot.title}](${shot.viewUrl})\n\nSource: [${shot.sourceUrl}](${shot.sourceUrl})`,
-                      visitedUrls: shot.sourceUrl
-                        ? [{ url: shot.sourceUrl, title: shot.title }]
-                        : [],
-                    },
-                  ]);
-                }}
-                onStopAi={handleStop}
-                onClose={() => {
-                  browserRef.current?.clearOverlays();
-                  setBrowserOpen(false);
-                  setMobilePane("ai");
-                }}
-              />
+              >
+                <WedocAiBrowserPanel
+                  ref={browserRef}
+                  state={browserState}
+                  onNavigate={(url, title) =>
+                    setBrowserState((prev) => ({
+                      ...prev,
+                      url,
+                      title: title || prev.title,
+                    }))
+                  }
+                  onAskAiAboutPage={(info) => {
+                    setAttachedBrowserContext(info);
+                    setActiveTab("chat");
+                    setMobilePane("ai");
+                    setPrompt(`Summarize and save key takeaways from "${info.title}"`);
+                  }}
+                  onSavedPage={(navPath) => {
+                    queryClient.invalidateQueries();
+                    navigate(navPath);
+                  }}
+                  onScreenshotCaptured={(shot) => {
+                    setMessages((prev) => [
+                      ...prev,
+                      {
+                        role: "assistant",
+                        content: `Captured screenshot and saved to workspace Downloads:\n\n![${shot.title}](${shot.viewUrl})\n\nSource: [${shot.sourceUrl}](${shot.sourceUrl})`,
+                        visitedUrls: shot.sourceUrl
+                          ? [{ url: shot.sourceUrl, title: shot.title }]
+                          : [],
+                      },
+                    ]);
+                  }}
+                  onStopAi={handleStop}
+                  onClose={() => {
+                    try {
+                      browserRef.current?.clearOverlays();
+                    } catch {}
+                    setBrowserOpen(false);
+                    setMobilePane("ai");
+                  }}
+                />
+              </ErrorBoundary>
             </Box>
           )}
 
@@ -1599,8 +1752,9 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                           const q = historySearch.trim().toLowerCase();
                           if (!q) return true;
                           return (
-                            s.title.toLowerCase().includes(q) ||
-                            s.messages.some((m) => m.content.toLowerCase().includes(q))
+                            String(s.title || "").toLowerCase().includes(q) ||
+                            (Array.isArray(s.messages) &&
+                              s.messages.some((m) => String(m?.content || "").toLowerCase().includes(q)))
                           );
                         })
                         .map((s) => {
@@ -1870,31 +2024,23 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                           <Group justify="space-between" align="flex-start" gap="xs" wrap="nowrap">
                             <Box style={{ flex: 1, minWidth: 0 }}>
                               {isUser || isError ? (
-                                <Text
-                                  size="sm"
-                                  style={{
-                                    whiteSpace: "pre-wrap",
-                                    wordBreak: "break-word",
-                                    lineHeight: 1.55,
-                                  }}
-                                  c={isError ? "red" : undefined}
-                                >
-                                  {m.content}
-                                </Text>
-                              ) : (
-                                <WedocChatMarkdown
-                                  content={m.content}
-                                  onOpenUrlInBrowser={(url, title) => {
-                                    setBrowserOpen(true);
-                                    setMobilePane("browser");
-                                    setBrowserState((prev) => ({
-                                      ...prev,
-                                      url,
-                                      title: title || url,
-                                    }));
-                                  }}
-                                />
-                              )}
+                                  <Text size="sm" style={{ whiteSpace: "pre-wrap", wordBreak: "break-word", lineHeight: 1.55 }} c={isError ? "red" : undefined}>
+                                    {typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
+                                  </Text>
+                                ) : (
+                                  <WedocChatMarkdown
+                                    content={typeof m.content === "string" ? m.content : JSON.stringify(m.content || "")}
+                                    onOpenUrlInBrowser={(url, title) => {
+                                      setBrowserOpen(true);
+                                      setMobilePane("browser");
+                                      setBrowserState((prev) => ({
+                                        ...prev,
+                                        url,
+                                        title: title || url,
+                                      }));
+                                    }}
+                                  />
+                                )}
                             </Box>
 
                             {!isUser && !isError && i > 0 && (

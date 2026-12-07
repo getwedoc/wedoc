@@ -1,6 +1,6 @@
 import { NodeViewProps, NodeViewWrapper } from "@tiptap/react";
 import { Group, Image, Loader, Text } from "@mantine/core";
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getFileUrl } from "@/lib/config.ts";
 import clsx from "clsx";
 import classes from "./image-view.module.css";
@@ -11,12 +11,37 @@ export default function ImageView(props: NodeViewProps) {
   const { t } = useTranslation();
   const { editor, node, selected } = props;
   const { src, width, align, alt, aspectRatio, placeholder } = node.attrs;
+  const [useProxy, setUseProxy] = useState(false);
+
+  useEffect(() => {
+    setUseProxy(false);
+  }, [src]);
+
+  const resolvedSrc = useMemo(() => {
+    const base = getFileUrl(src);
+    if (useProxy && base && /^https?:\/\//i.test(base)) {
+      return `/api/wedoc/image-proxy?url=${encodeURIComponent(base)}`;
+    }
+    return base;
+  }, [src, useProxy]);
+
   const imageHref = sanitizeUrl(node.attrs.href);
   const href =
     imageHref &&
     (props.extension.options.resolveLink?.(imageHref) ?? imageHref);
   const image = src && (
-    <Image radius="md" fit="contain" src={getFileUrl(src)} alt={alt} />
+    <Image
+      radius="md"
+      fit="contain"
+      src={resolvedSrc}
+      alt={alt}
+      referrerPolicy="no-referrer"
+      onError={() => {
+        if (!useProxy && src && /^https?:\/\//i.test(String(src))) {
+          setUseProxy(true);
+        }
+      }}
+    />
   );
   const alignClass = useMemo(() => {
     if (align === "left") return "alignLeft";

@@ -83,11 +83,19 @@ function isSafeExternalUrl(rawUrl: string): URL | null {
     const u = new URL(normalized);
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
     const host = u.hostname.toLowerCase();
-    // Block cloud metadata & loopback SSRF targets
+    // Block cloud metadata & loopback/private SSRF targets
     if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host === '::1' ||
+      host === '[::1]' ||
       host === '169.254.169.254' ||
       host === 'metadata.google.internal' ||
-      host === '0.0.0.0'
+      host === '0.0.0.0' ||
+      host.startsWith('10.') ||
+      host.startsWith('192.168.') ||
+      /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+      host.endsWith('.local')
     ) {
       return null;
     }
@@ -97,8 +105,141 @@ function isSafeExternalUrl(rawUrl: string): URL | null {
   }
 }
 
+interface CachedProxyImage {
+  buffer: Buffer;
+  contentType: string;
+  cachedAt: number;
+}
+
 @Injectable()
 export class WedocWebResearchService {
+  private readonly imageProxyCache = new Map<string, CachedProxyImage>();
+
+  /**
+   * Server-side image proxy for external URLs in WeDoc pages & AI Chat.
+   * Defeats hotlink/Referer blocks (localhost -> 403) and automatically resolves
+   * Wikimedia File pages or webpage hero images (og:image / twitter:image) into real image bytes.
+   */
+  async fetchProxiedImage(
+    rawUrl: string,
+  ): Promise<{ ok: boolean; buffer?: Buffer; contentType?: string; error?: string }> {
+    const parsed = isSafeExternalUrl(rawUrl);
+    if (!parsed) {
+      return { ok: false, error: 'Invalid or blocked image URL.' };
+    }
+    const cacheKey = parsed.toString();
+    const cached = this.imageProxyCache.get(cacheKey);
+    if (cached && Date.now() - cached.cachedAt < 10 * 60 * 1000) {
+      return { ok: true, buffer: cached.buffer, contentType: cached.contentType };
+    }
+
+    const fetchImageBytes = async (
+      targetUrl: URL,
+      customReferer?: string,
+      depth = 0,
+    ): Promise<{ ok: boolean; buffer?: Buffer; contentType?: string; error?: string }> => {
+      if (depth > 2) return { ok: false, error: 'Too many image resolution hops.' };
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 14000);
+      try {
+        const res = await fetch(targetUrl.toString(), {
+          headers: {
+            'User-Agent': BROWSER_UA,
+            Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+            'Accept-Language': 'en-US,en;q=0.9',
+            Referer: customReferer || `${targetUrl.origin}/`,
+          },
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        clearTimeout(timer);
+
+        // Retry once without Referer if origin-referer got rejected (some CDNs prefer no Referer)
+        if ((res.status === 403 || res.status === 401) && customReferer !== '') {
+          return fetchImageBytes(targetUrl, '', depth + 1);
+        }
+        if (!res.ok) {
+          return { ok: false, error: `Remote server returned HTTP ${res.status}.` };
+        }
+
+        const ct = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+        const finalUrl = res.url || targetUrl.toString();
+
+        // If the URL points to an HTML page (e.g. Wikipedia File: page or article URL), resolve its main image!
+        if (ct.includes('text/html') || ct.includes('application/xhtml')) {
+          const html = (await res.text()).slice(0, 400_000);
+          const candidates: string[] = [];
+          const patterns = [
+            /<meta[^>]+(?:property|name)=["']og:image(?::secure_url)?["'][^>]+content=["']([^"']+)["']/i,
+            /<meta[^>]+content=["']([^"']+)["'][^>]+(?:property|name)=["']og:image(?::secure_url)?["']/i,
+            /<meta[^>]+(?:property|name)=["']twitter:image(?::src)?["'][^>]+content=["']([^"']+)["']/i,
+            /<div[^>]+class=["'][^"']*fullImageLink[^"']*["'][^>]*>[\s\S]*?<a[^>]+href=["']([^"']+)["']/i,
+            /<a[^>]+class=["']internal["'][^>]+href=["']([^"']+\.(?:jpe?g|png|webp|gif))["']/i,
+            /<img[^>]+src=["']([^"']+\.(?:jpe?g|png|webp|gif)(?:\?[^"']*)?)["']/i,
+          ];
+          for (const re of patterns) {
+            const m = html.match(re);
+            if (m?.[1]) candidates.push(decodeHtmlEntities(m[1]));
+          }
+          for (const cand of candidates) {
+            try {
+              const abs = new URL(cand, finalUrl);
+              const safeAbs = isSafeExternalUrl(abs.toString());
+              if (!safeAbs || safeAbs.toString() === targetUrl.toString()) continue;
+              const resolved = await fetchImageBytes(safeAbs, `${targetUrl.origin}/`, depth + 1);
+              if (resolved.ok) return resolved;
+            } catch {}
+          }
+          return { ok: false, error: 'URL returned an HTML page without a resolvable image.' };
+        }
+
+        const arr = await res.arrayBuffer();
+        const buf = Buffer.from(arr);
+        if (buf.length === 0) {
+          return { ok: false, error: 'Image response was empty.' };
+        }
+        // Cap proxied image size at 25 MB to protect memory
+        if (buf.length > 25 * 1024 * 1024) {
+          return { ok: false, error: 'Image exceeds 25 MB proxy limit.' };
+        }
+
+        // Infer image content-type from magic bytes if server sent application/octet-stream
+        let finalCt = ct;
+        if (!finalCt.startsWith('image/')) {
+          if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) finalCt = 'image/jpeg';
+          else if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47)
+            finalCt = 'image/png';
+          else if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP')
+            finalCt = 'image/webp';
+          else if (buf.subarray(0, 3).toString('ascii') === 'GIF') finalCt = 'image/gif';
+          else if (buf.subarray(0, 200).toString('utf8').includes('<svg')) finalCt = 'image/svg+xml';
+          else {
+            return { ok: false, error: `Unsupported media type (${ct || 'unknown'}).` };
+          }
+        }
+
+        return { ok: true, buffer: buf, contentType: finalCt };
+      } catch (err: any) {
+        clearTimeout(timer);
+        return { ok: false, error: err?.message || 'Failed to fetch image.' };
+      }
+    };
+
+    const result = await fetchImageBytes(parsed);
+    if (result.ok && result.buffer && result.contentType) {
+      // Maintain bounded LRU cache (max 60 images)
+      if (this.imageProxyCache.size >= 60) {
+        const oldestKey = this.imageProxyCache.keys().next().value;
+        if (oldestKey) this.imageProxyCache.delete(oldestKey);
+      }
+      this.imageProxyCache.set(cacheKey, {
+        buffer: result.buffer,
+        contentType: result.contentType,
+        cachedAt: Date.now(),
+      });
+    }
+    return result;
+  }
   /**
    * Resolve the user's active local workspace Downloads directory (reads WeDoc Desktop runtime config).
    */

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Res, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, HttpStatus, Param, Post, Query, Res, UseGuards } from '@nestjs/common';
 import { FastifyReply } from 'fastify';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
@@ -345,6 +345,29 @@ export class WedocController {
       body.caption || new URL(body.url).hostname,
       body.url,
     );
+  }
+
+  @Get('image-proxy')
+  async proxyExternalImage(
+    @Query('url') url: string,
+    @Res() res: FastifyReply,
+  ) {
+    if (!url || !/^https?:\/\//i.test(String(url).trim())) {
+      res.code(400).send({ error: 'Valid http(s) image url query parameter is required.' });
+      return;
+    }
+    const proxied = await this.webResearchService.fetchProxiedImage(String(url).trim());
+    if (!proxied.ok || !proxied.buffer || !proxied.contentType) {
+      res.code(502).send({ error: proxied.error || 'Could not load remote image.' });
+      return;
+    }
+    res.header('Content-Type', proxied.contentType);
+    res.header('Cache-Control', 'private, max-age=3600');
+    res.header('X-Content-Type-Options', 'nosniff');
+    if (proxied.contentType.includes('svg')) {
+      res.header('Content-Security-Policy', "default-src 'none'; sandbox");
+    }
+    res.send(proxied.buffer);
   }
 
   @Get('media/:filename')

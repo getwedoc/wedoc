@@ -106,6 +106,9 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     const hasElectronWebview = Boolean((window as any)?.wedocDesktop?.hasWebview);
     const webviewRef = useRef<any>(null);
     const webviewReadyRef = useRef(false);
+    const webviewInitialUrlRef = useRef<string>("");
+    const lastKnownWebviewUrlRef = useRef<string>("");
+    const pendingUrlRef = useRef<string | null>(null);
 
     const [addressInput, setAddressInput] = useState(state.url || "");
     const [loading, setLoading] = useState(false);
@@ -118,8 +121,47 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     const [readerMode, setReaderMode] = useState(!hasElectronWebview);
     const [showElementTags, setShowElementTags] = useState(false);
     const [lastAiAction, setLastAiAction] = useState("");
+    const [webviewError, setWebviewError] = useState<string | null>(null);
     const [readerData, setReaderData] = useState<BrowsedPageResult | null>(null);
     const [searchResults, setSearchResults] = useState<WebSearchResultItem[]>([]);
+
+    const showingLiveFrame = Boolean(state.aiActive && state.liveFrame);
+    const hasActiveUrl = Boolean(state.url && state.url !== "about:blank");
+    const showingWebview = hasElectronWebview && !readerMode && !showingLiveFrame && hasActiveUrl;
+    if (showingWebview && !webviewInitialUrlRef.current && state.url) {
+      webviewInitialUrlRef.current = state.url;
+      lastKnownWebviewUrlRef.current = state.url;
+    }
+    if (!showingWebview) {
+      webviewInitialUrlRef.current = "";
+    }
+
+    const safeWebviewExec = useCallback((script: string): Promise<any> | null => {
+      if (!webviewReadyRef.current) return null;
+      const wv = webviewRef.current;
+      if (!wv || typeof wv.executeJavaScript !== "function") return null;
+      try {
+        return Promise.resolve(wv.executeJavaScript(script));
+      } catch {
+        return null;
+      }
+    }, []);
+
+    const safeWebviewLoadUrl = useCallback((targetUrl: string) => {
+      const clean = String(targetUrl || "").trim();
+      if (!clean) return;
+      const wv = webviewRef.current;
+      if (!wv || !webviewReadyRef.current || typeof wv.loadURL !== "function") {
+        pendingUrlRef.current = clean;
+        return;
+      }
+      pendingUrlRef.current = null;
+      lastKnownWebviewUrlRef.current = clean;
+      setWebviewError(null);
+      try {
+        Promise.resolve(wv.loadURL(clean)).catch(() => {});
+      } catch {}
+    }, []);
 
     // Wait until the Electron <webview> guest has mounted & is ready for executeJavaScript
     const waitForWebviewReady = useCallback(async (timeoutMs = 7000): Promise<any> => {
@@ -165,8 +207,8 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       ref,
       () => ({
         clearOverlays: () => {
-          if (hasElectronWebview && !readerMode && webviewRef.current) {
-            webviewRef.current.executeJavaScript?.(clearOverlaysScript()).catch(() => {});
+          if (hasElectronWebview && !readerMode && webviewReadyRef.current) {
+            safeWebviewExec(clearOverlaysScript())?.catch(() => {});
           }
         },
         executeCommand: async (cmd: BrowserBridgeCommand) => {
@@ -215,12 +257,20 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
               setAddressInput(targetUrl);
               setLastAiAction(`Opening ${targetUrl}`);
               const waitLoad = waitForStopLoading(wv, 10000);
+              let currentWvUrl = "";
               try {
-                await wv.loadURL(targetUrl);
-              } catch {
-                wv.src = targetUrl;
+                currentWvUrl = wv.getURL?.() || "";
+              } catch {}
+              if (currentWvUrl !== targetUrl) {
+                try {
+                  await wv.loadURL(targetUrl);
+                } catch {
+                  try {
+                    wv.src = targetUrl;
+                  } catch {}
+                }
+                await waitLoad;
               }
-              await waitLoad;
               await sleep(650);
               const snap = await wv.executeJavaScript(buildDomSnapshotScript(overlaysOn));
               if (snap?.url) {
@@ -411,37 +461,58 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     );
 
     // Clear DOM element badges automatically once AI stops controlling (unless user toggled Element Tags)
+    // CRITICAL: Must NEVER call wv.executeJavaScript() before Electron's dom-ready event,
+    // otherwise Electron throws synchronously and trips React's ErrorBoundary!
     useEffect(() => {
-      if (!hasElectronWebview || readerMode) return;
-      const wv = webviewRef.current;
-      if (!wv || typeof wv.executeJavaScript !== "function") return;
+      if (!showingWebview || !webviewReadyRef.current) return;
       if (!state.aiActive && !showElementTags) {
-        wv.executeJavaScript(clearOverlaysScript()).catch(() => {});
+        safeWebviewExec(clearOverlaysScript())?.catch(() => {});
       } else if (showElementTags) {
-        wv.executeJavaScript(buildDomSnapshotScript(true)).catch(() => {});
+        safeWebviewExec(buildDomSnapshotScript(true))?.catch(() => {});
       }
-    }, [state.aiActive, showElementTags, hasElectronWebview, readerMode]);
+    }, [state.aiActive, showElementTags, showingWebview, safeWebviewExec]);
 
-    // Sync incoming URL changes
+    // Sync incoming URL changes cleanly without remounting or racing Electron <webview>
     useEffect(() => {
-      if (!state.url) return;
+      if (!state.url || state.url === "about:blank") return;
       setAddressInput(state.url);
       if (state.title) setPageTitle(state.title);
       if (readerMode || !hasElectronWebview) {
         loadInReader(state.url);
+      } else if (showingWebview && state.url !== lastKnownWebviewUrlRef.current) {
+        safeWebviewLoadUrl(state.url);
       }
-    }, [state.url]);
+    }, [state.url, readerMode, hasElectronWebview, showingWebview, safeWebviewLoadUrl]);
 
-    // Attach Electron <webview> lifecycle listeners
+    // Attach Electron <webview> lifecycle listeners safely whenever the <webview> is mounted
     useEffect(() => {
-      if (!hasElectronWebview || readerMode) return;
+      if (!showingWebview) {
+        webviewReadyRef.current = false;
+        return;
+      }
       const wv = webviewRef.current;
       if (!wv) return;
 
+      webviewReadyRef.current = false;
+      setWebviewError(null);
+
       const onDomReady = () => {
         webviewReadyRef.current = true;
+        setWebviewError(null);
+        if (pendingUrlRef.current && pendingUrlRef.current !== lastKnownWebviewUrlRef.current) {
+          const queued = pendingUrlRef.current;
+          pendingUrlRef.current = null;
+          safeWebviewLoadUrl(queued);
+          return;
+        }
+        if (showElementTags) {
+          safeWebviewExec(buildDomSnapshotScript(true))?.catch(() => {});
+        }
       };
-      const onStart = () => setLoading(true);
+      const onStart = () => {
+        setLoading(true);
+        setWebviewError(null);
+      };
       const onStop = () => {
         webviewReadyRef.current = true;
         setLoading(false);
@@ -452,6 +523,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       };
       const onNav = (e: any) => {
         if (e?.url) {
+          lastKnownWebviewUrlRef.current = e.url;
           setAddressInput(e.url);
           onNavigate(e.url);
         }
@@ -463,6 +535,21 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       const onTitle = (e: any) => {
         if (e?.title) setPageTitle(e.title);
       };
+      const onFailLoad = (e: any) => {
+        // Ignore ERR_ABORTED (-3) caused by redirects or fast navigation, and ignore subframe errors
+        if (e?.errorCode === -3 || e?.isMainFrame === false) return;
+        setLoading(false);
+        setWebviewError(
+          e?.errorDescription
+            ? `Could not load page (${e.errorDescription}). You can retry or switch to Reader mode.`
+            : "This website could not be loaded in Live View. Try Reader mode or Open externally.",
+        );
+      };
+      const onGone = () => {
+        webviewReadyRef.current = false;
+        setLoading(false);
+        setWebviewError("The browser tab stopped unexpectedly. Click Retry or switch to Reader mode.");
+      };
 
       wv.addEventListener("dom-ready", onDomReady);
       wv.addEventListener("did-start-loading", onStart);
@@ -470,16 +557,21 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       wv.addEventListener("did-navigate", onNav);
       wv.addEventListener("did-navigate-in-page", onNav);
       wv.addEventListener("page-title-updated", onTitle);
+      wv.addEventListener("did-fail-load", onFailLoad);
+      wv.addEventListener("render-process-gone", onGone);
 
       return () => {
+        webviewReadyRef.current = false;
         wv.removeEventListener("dom-ready", onDomReady);
         wv.removeEventListener("did-start-loading", onStart);
         wv.removeEventListener("did-stop-loading", onStop);
         wv.removeEventListener("did-navigate", onNav);
         wv.removeEventListener("did-navigate-in-page", onNav);
         wv.removeEventListener("page-title-updated", onTitle);
+        wv.removeEventListener("did-fail-load", onFailLoad);
+        wv.removeEventListener("render-process-gone", onGone);
       };
-    }, [hasElectronWebview, readerMode, Boolean(state.url && state.url !== "about:blank")]);
+    }, [showingWebview, safeWebviewExec, safeWebviewLoadUrl]);
 
     const loadInReader = async (url: string) => {
       setLoading(true);
@@ -513,11 +605,12 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       if (!parsed.value) return;
       if (parsed.kind === "url") {
         setSearchResults([]);
+        setWebviewError(null);
         onNavigate(parsed.value);
-        if (hasElectronWebview && !readerMode && webviewRef.current) {
-          try {
-            webviewRef.current.loadURL(parsed.value);
-          } catch {}
+        if (hasElectronWebview && !readerMode) {
+          if (webviewReadyRef.current) {
+            safeWebviewLoadUrl(parsed.value);
+          }
         } else {
           await loadInReader(parsed.value);
         }
@@ -525,10 +618,11 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
         if (hasElectronWebview && !readerMode) {
           const searchUrl = `https://www.google.com/search?q=${encodeURIComponent(parsed.value)}`;
           setAddressInput(searchUrl);
+          setWebviewError(null);
           onNavigate(searchUrl, `Search: ${parsed.value}`);
-          try {
-            webviewRef.current?.loadURL(searchUrl);
-          } catch {}
+          if (webviewReadyRef.current) {
+            safeWebviewLoadUrl(searchUrl);
+          }
         } else {
           setLoading(true);
           setReaderData(null);
@@ -552,7 +646,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
 
     const extractLiveContent = async () => {
       const target = state.url || addressInput;
-      if (hasElectronWebview && !readerMode && webviewRef.current?.executeJavaScript) {
+      if (hasElectronWebview && !readerMode && webviewReadyRef.current && webviewRef.current?.executeJavaScript) {
         try {
           const live = await webviewRef.current.executeJavaScript(extractPageScript());
           if (live?.ok && live.content) {
@@ -603,7 +697,7 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
       setCapturingShot(true);
       try {
         let imageDataUrl: string | undefined = state.liveFrame || undefined;
-        if (!imageDataUrl && hasElectronWebview && !readerMode && webviewRef.current?.capturePage) {
+        if (!imageDataUrl && hasElectronWebview && !readerMode && webviewReadyRef.current && webviewRef.current?.capturePage) {
           try {
             const nativeImg = await webviewRef.current.capturePage();
             if (nativeImg?.toDataURL) imageDataUrl = nativeImg.toDataURL();
@@ -794,7 +888,11 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 variant="subtle"
                 color={isDark ? "gray" : "dark"}
                 disabled={!hasElectronWebview || readerMode || !canGoBack}
-                onClick={() => webviewRef.current?.goBack?.()}
+                onClick={() => {
+                  try {
+                    if (webviewReadyRef.current) webviewRef.current?.goBack?.();
+                  } catch {}
+                }}
                 aria-label="Back"
               >
                 <IconArrowLeft size={14} />
@@ -805,7 +903,11 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 variant="subtle"
                 color={isDark ? "gray" : "dark"}
                 disabled={!hasElectronWebview || readerMode || !canGoForward}
-                onClick={() => webviewRef.current?.goForward?.()}
+                onClick={() => {
+                  try {
+                    if (webviewReadyRef.current) webviewRef.current?.goForward?.();
+                  } catch {}
+                }}
                 aria-label="Forward"
               >
                 <IconArrowRight size={14} />
@@ -817,7 +919,10 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 color={isDark ? "gray" : "dark"}
                 onClick={() => {
                   if (hasElectronWebview && !readerMode) {
-                    webviewRef.current?.reload?.();
+                    try {
+                      if (webviewReadyRef.current) webviewRef.current?.reload?.();
+                      else if (state.url) safeWebviewLoadUrl(state.url);
+                    } catch {}
                   } else if (state.url) {
                     loadInReader(state.url);
                   }
@@ -853,21 +958,19 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
           </form>
 
           {/* Visited Source Trail */}
-          {state.visited.length > 0 && (
+          {Array.isArray(state.visited) && state.visited.length > 0 && (
             <Group gap={5} mt={6} wrap="wrap" align="center">
-              {state.visited.slice(-5).map((item) => (
+              {state.visited.slice(-5).map((item, idx) => (
                 <Button
-                  key={item.url}
+                  key={item?.url || idx}
                   size="compact-xs"
                   radius="xl"
                   variant={state.url === item.url ? "filled" : "default"}
                   onClick={() => {
                     setAddressInput(item.url);
                     onNavigate(item.url, item.title);
-                    if (hasElectronWebview && !readerMode && webviewRef.current) {
-                      try {
-                        webviewRef.current.loadURL(item.url);
-                      } catch {}
+                    if (hasElectronWebview && !readerMode) {
+                      safeWebviewLoadUrl(item.url);
                     }
                   }}
                   style={{ maxWidth: 165 }}
@@ -976,20 +1079,65 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
                 </Stack>
               )}
             </div>
-          ) : hasElectronWebview && !readerMode ? (
-            React.createElement("webview", {
-              ref: webviewRef,
-              src: state.url,
-              partition: "persist:wedoc-browser",
-              allowpopups: "true",
-              style: {
-                width: "100%",
-                height: "100%",
-                flex: "1 1 0%",
-                border: "none",
-                background: "#ffffff",
-              },
-            })
+          ) : showingWebview ? (
+            <Box style={{ flex: "1 1 0%", minHeight: 0, display: "flex", flexDirection: "column", position: "relative" }}>
+              {webviewError && (
+                <Group
+                  justify="space-between"
+                  align="center"
+                  px="sm"
+                  py={6}
+                  gap="xs"
+                  style={{
+                    flexShrink: 0,
+                    background: isDark ? "rgba(239,68,68,0.16)" : "rgba(239,68,68,0.08)",
+                    borderBottom: "1px solid rgba(239,68,68,0.28)",
+                  }}
+                >
+                  <Text size="xs" c="red" style={{ flex: 1 }}>
+                    {webviewError}
+                  </Text>
+                  <Group gap={4} wrap="nowrap">
+                    <Button
+                      size="compact-xs"
+                      radius="xl"
+                      variant="default"
+                      onClick={() => {
+                        setWebviewError(null);
+                        if (state.url) safeWebviewLoadUrl(state.url);
+                      }}
+                    >
+                      Retry
+                    </Button>
+                    <Button
+                      size="compact-xs"
+                      radius="xl"
+                      variant="filled"
+                      onClick={() => {
+                        setWebviewError(null);
+                        setReaderMode(true);
+                        if (state.url) loadInReader(state.url);
+                      }}
+                    >
+                      Reader Mode
+                    </Button>
+                  </Group>
+                </Group>
+              )}
+              {React.createElement("webview", {
+                ref: webviewRef,
+                src: webviewInitialUrlRef.current || state.url,
+                partition: "persist:wedoc-browser",
+                allowpopups: "true",
+                style: {
+                  width: "100%",
+                  height: "100%",
+                  flex: "1 1 0%",
+                  border: "none",
+                  background: "#ffffff",
+                },
+              })}
+            </Box>
           ) : (
             <div className="wedoc-glass-scroll" style={{ padding: 14 }}>
               {loading && (

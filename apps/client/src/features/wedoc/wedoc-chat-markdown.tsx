@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   ActionIcon,
   Box,
@@ -18,6 +18,7 @@ import {
   IconFileTypePdf,
   IconGlobe,
   IconPhoto,
+  IconRefresh,
   IconZoomIn,
 } from "@tabler/icons-react";
 import { downloadWebFileToWorkspace } from "@/features/wedoc/wedoc-api";
@@ -27,31 +28,151 @@ interface WedocChatMarkdownProps {
   onOpenUrlInBrowser?: (url: string, title?: string) => void;
 }
 
-const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif)(\?.*)?$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|avif|bmp|svg)(\?.*|#.*)?$/i;
+const IMAGE_HOST_HINT_RE =
+  /^https?:\/\/(?:upload\.wikimedia\.org|images\.unsplash\.com|images\.pexels\.com|i\.imgur\.com|cdn\.pixabay\.com)\//i;
 const VIDEO_EXT_RE = /\.(mp4|webm|mov)(\?.*)?$/i;
 const AUDIO_EXT_RE = /\.(mp3|wav|ogg|m4a)(\?.*)?$/i;
 const PDF_EXT_RE = /\.pdf(\?.*)?$/i;
 
 function isSafeRenderUrl(url: string): boolean {
   const u = String(url || "").trim();
-  return /^https?:\/\//i.test(u) || u.startsWith("/api/wedoc/media/");
+  return (
+    /^https?:\/\//i.test(u) ||
+    u.startsWith("/api/wedoc/media/") ||
+    u.startsWith("/api/wedoc/image-proxy?")
+  );
+}
+
+function isLikelyImageUrl(url: string): boolean {
+  const u = String(url || "").trim();
+  return (
+    IMAGE_EXT_RE.test(u) ||
+    IMAGE_HOST_HINT_RE.test(u) ||
+    u.startsWith("/api/wedoc/image-proxy?")
+  );
+}
+
+/**
+ * Extract markdown images `![alt](url)` or linked images `[![alt](url)](href)`
+ * even when URLs contain balanced parentheses (e.g. Wikipedia/Wikimedia filenames)
+ * or optional markdown titles like `![alt](https://... "title")`.
+ */
+function extractMarkdownImagesFromLine(
+  line: string,
+): { images: Array<{ alt: string; src: string; sourceHref?: string }>; remainder: string } {
+  const images: Array<{ alt: string; src: string; sourceHref?: string }> = [];
+  let out = "";
+  let i = 0;
+
+  const parseParenTarget = (startParenIdx: number): { target: string; endIdx: number } | null => {
+    if (line[startParenIdx] !== "(") return null;
+    let depth = 0;
+    let j = startParenIdx;
+    while (j < line.length) {
+      const ch = line[j];
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        depth -= 1;
+        if (depth === 0) {
+          let raw = line.slice(startParenIdx + 1, j).trim();
+          // Strip optional markdown title: `https://... "title"` or `<https://...>`
+          if (raw.startsWith("<") && raw.includes(">")) {
+            raw = raw.slice(1, raw.indexOf(">")).trim();
+          } else {
+            const titleSplit = raw.match(/^(\S+)\s+["'(].*$/);
+            if (titleSplit) raw = titleSplit[1];
+          }
+          return { target: raw, endIdx: j };
+        }
+      }
+      j += 1;
+    }
+    return null;
+  };
+
+  while (i < line.length) {
+    // Check linked image: [![alt](imgUrl)](linkUrl)
+    if (line[i] === "[" && line[i + 1] === "!" && line[i + 2] === "[") {
+      const altClose = line.indexOf("]", i + 3);
+      if (altClose !== -1 && line[altClose + 1] === "(") {
+        const imgParsed = parseParenTarget(altClose + 1);
+        if (imgParsed && line[imgParsed.endIdx + 1] === "]" && line[imgParsed.endIdx + 2] === "(") {
+          const linkParsed = parseParenTarget(imgParsed.endIdx + 2);
+          if (linkParsed && isSafeRenderUrl(imgParsed.target)) {
+            images.push({
+              alt: line.slice(i + 3, altClose).trim(),
+              src: imgParsed.target,
+              sourceHref: isSafeRenderUrl(linkParsed.target) ? linkParsed.target : undefined,
+            });
+            i = linkParsed.endIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+
+    // Check regular markdown image: ![alt](imgUrl)
+    if (line[i] === "!" && line[i + 1] === "[") {
+      const altClose = line.indexOf("]", i + 2);
+      if (altClose !== -1 && line[altClose + 1] === "(") {
+        const imgParsed = parseParenTarget(altClose + 1);
+        if (imgParsed && isSafeRenderUrl(imgParsed.target)) {
+          images.push({
+            alt: line.slice(i + 2, altClose).trim(),
+            src: imgParsed.target,
+          });
+          i = imgParsed.endIdx + 1;
+          continue;
+        }
+      }
+    }
+
+    out += line[i];
+    i += 1;
+  }
+
+  return { images, remainder: out.trim() };
 }
 
 function ViewableImageCard({
   src,
   alt,
+  sourceHref,
   onOpenUrlInBrowser,
 }: {
   src: string;
   alt: string;
+  sourceHref?: string;
   onOpenUrlInBrowser?: (url: string, title?: string) => void;
 }) {
   const colorScheme = useComputedColorScheme("light");
   const isDark = colorScheme === "dark";
   const [zoomed, setZoomed] = useState(false);
+  const [useProxy, setUseProxy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const [downloaded, setDownloaded] = useState(false);
+
+  useEffect(() => {
+    setUseProxy(false);
+    setFailed(false);
+  }, [src]);
+
+  const isExternalHttp = /^https?:\/\//i.test(src);
+  const displaySrc =
+    useProxy && isExternalHttp
+      ? `/api/wedoc/image-proxy?url=${encodeURIComponent(src)}`
+      : src;
+  const openTarget = sourceHref || src;
+
+  const handleImageError = () => {
+    if (!useProxy && isExternalHttp) {
+      setUseProxy(true);
+      return;
+    }
+    setFailed(true);
+  };
 
   const handleDownload = async () => {
     if (downloading || src.startsWith("/api/wedoc/media/")) return;
@@ -73,6 +194,7 @@ function ViewableImageCard({
         gap={6}
         px={10}
         py={6}
+        my={4}
         style={{
           borderRadius: 10,
           border: isDark ? "1px solid rgba(255,255,255,0.12)" : "1px solid rgba(15,23,42,0.1)",
@@ -82,11 +204,24 @@ function ViewableImageCard({
         <Text size="xs" truncate style={{ flex: 1 }}>
           {alt || src}
         </Text>
+        <ActionIcon
+          size="xs"
+          radius="md"
+          variant="subtle"
+          color="gray"
+          onClick={() => {
+            setFailed(false);
+            setUseProxy(true);
+          }}
+          aria-label="Retry loading image"
+        >
+          <IconRefresh size={12} />
+        </ActionIcon>
         <Button
           size="compact-xs"
           radius="xl"
           variant="default"
-          onClick={() => onOpenUrlInBrowser?.(src, alt)}
+          onClick={() => onOpenUrlInBrowser?.(openTarget, alt)}
         >
           Open
         </Button>
@@ -112,21 +247,22 @@ function ViewableImageCard({
           onClick={() => setZoomed(true)}
         >
           <img
-            src={src}
+            src={displaySrc}
             alt={alt || "Research visual"}
             loading="lazy"
-            onError={() => setFailed(true)}
+            referrerPolicy="no-referrer"
+            onError={handleImageError}
             style={{
               display: "block",
               width: "100%",
-              maxHeight: 240,
+              maxHeight: 260,
               objectFit: "cover",
             }}
           />
         </Box>
         <Group justify="space-between" align="center" px={10} py={6} gap={6} wrap="nowrap">
           <Text size="xs" c="dimmed" truncate style={{ flex: 1 }}>
-            {alt || src}
+            {alt || openTarget}
           </Text>
           <Group gap={4} wrap="nowrap">
             <Tooltip label="Zoom image" withArrow>
@@ -160,7 +296,7 @@ function ViewableImageCard({
                     radius="md"
                     variant="subtle"
                     color="gray"
-                    onClick={() => onOpenUrlInBrowser?.(src, alt)}
+                    onClick={() => onOpenUrlInBrowser?.(openTarget, alt)}
                   >
                     <IconGlobe size={13} />
                   </ActionIcon>
@@ -179,8 +315,9 @@ function ViewableImageCard({
         centered
       >
         <img
-          src={src}
+          src={displaySrc}
           alt={alt || "Preview"}
+          referrerPolicy="no-referrer"
           style={{ width: "100%", maxHeight: "75vh", objectFit: "contain", borderRadius: 10 }}
         />
       </Modal>
@@ -414,14 +551,44 @@ export function WedocChatMarkdown({
       continue;
     }
 
-    // Markdown image: ![alt](url)
-    const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
-    if (imgMatch && isSafeRenderUrl(imgMatch[2])) {
+    // Extract markdown images anywhere on the line (handles Wikimedia parentheses, titles, linked images, bullets)
+    if (trimmed.includes("![")) {
+      const { images, remainder } = extractMarkdownImagesFromLine(trimmed);
+      if (images.length > 0) {
+        const cleanedRemainder = remainder.replace(/^([-*]|\d+\.|>)\s*/, "").trim();
+        if (cleanedRemainder) {
+          nodes.push(
+            <Text key={`pt-${i}`} size="sm" lh={1.55} style={{ wordBreak: "break-word" }}>
+              {renderInline(cleanedRemainder, onOpenUrlInBrowser)}
+            </Text>,
+          );
+        }
+        images.forEach((im, j) => {
+          nodes.push(
+            <ViewableImageCard
+              key={`img-${i}-${j}`}
+              alt={im.alt}
+              src={im.src}
+              sourceHref={im.sourceHref}
+              onOpenUrlInBrowser={onOpenUrlInBrowser}
+            />,
+          );
+        });
+        continue;
+      }
+    }
+
+    // Standalone bare image URL (e.g. https://upload.wikimedia.org/.../dog.jpg)
+    if (
+      /^https?:\/\/\S+$/i.test(trimmed) &&
+      isSafeRenderUrl(trimmed) &&
+      isLikelyImageUrl(trimmed)
+    ) {
       nodes.push(
         <ViewableImageCard
-          key={`img-${i}`}
-          alt={imgMatch[1]}
-          src={imgMatch[2]}
+          key={`bimg-${i}`}
+          alt=""
+          src={trimmed}
           onOpenUrlInBrowser={onOpenUrlInBrowser}
         />,
       );
@@ -429,11 +596,11 @@ export function WedocChatMarkdown({
     }
 
     // Standalone direct image/video/audio/pdf link
-    const mediaLinkMatch = trimmed.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
+    const mediaLinkMatch = trimmed.match(/^\[([^\]]+)\]\((.+)\)$/);
     if (mediaLinkMatch && isSafeRenderUrl(mediaLinkMatch[2])) {
       const mUrl = mediaLinkMatch[2];
       const mLabel = mediaLinkMatch[1];
-      if (IMAGE_EXT_RE.test(mUrl)) {
+      if (isLikelyImageUrl(mUrl)) {
         nodes.push(
           <ViewableImageCard
             key={`limg-${i}`}

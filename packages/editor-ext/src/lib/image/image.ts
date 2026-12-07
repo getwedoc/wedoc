@@ -267,7 +267,14 @@ export const TiptapImage = Image.extend<ImageOptions>({
         }
       });
 
-      el.src = normalizeFileUrl(HTMLAttributes.src);
+      el.referrerPolicy = "no-referrer";
+      const setSmartImageSrc = (rawSrc: string | undefined | null) => {
+        const normalized = normalizeFileUrl(rawSrc || "");
+        delete el.dataset.wedocProxyTried;
+        el.dataset.wedocOrigSrc = normalized;
+        el.src = normalized;
+      };
+      setSmartImageSrc(HTMLAttributes.src);
       el.style.display = "block";
       el.style.maxWidth = "100%";
       el.style.borderRadius = "8px";
@@ -333,7 +340,7 @@ export const TiptapImage = Image.extend<ImageOptions>({
           }
 
           if (updatedNode.attrs.src !== currentNode.attrs.src) {
-            el.src = normalizeFileUrl(updatedNode.attrs.src);
+            setSmartImageSrc(updatedNode.attrs.src);
           }
 
           if (updatedNode.attrs.alt !== currentNode.attrs.alt) {
@@ -414,6 +421,20 @@ export const TiptapImage = Image.extend<ImageOptions>({
       el.classList.add("media-pulse");
 
       el.onload = () => {
+        dom.style.pointerEvents = "";
+        el.classList.remove("media-pulse");
+      };
+
+      el.onerror = () => {
+        const orig = el.dataset.wedocOrigSrc || "";
+        if (
+          /^https?:\/\//i.test(orig) &&
+          el.dataset.wedocProxyTried !== "1"
+        ) {
+          el.dataset.wedocProxyTried = "1";
+          el.src = `/api/wedoc/image-proxy?url=${encodeURIComponent(orig)}`;
+          return;
+        }
         dom.style.pointerEvents = "";
         el.classList.remove("media-pulse");
       };
