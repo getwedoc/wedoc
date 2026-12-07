@@ -13,11 +13,8 @@ import React, { useEffect, useState } from "react";
 import TopMenu from "@/components/layouts/global/top-menu.tsx";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
-  IconArrowsLeftRight,
   IconFolders,
   IconSparkles,
-  IconTopologyStar3,
-  IconWifi,
 } from "@tabler/icons-react";
 import { WedocAiDrawer } from "@/features/wedoc/wedoc-ai-drawer.tsx";
 import { WedocLanModal } from "@/features/wedoc/wedoc-lan-modal.tsx";
@@ -209,37 +206,6 @@ export function AppHeader() {
         </div>
 
         <Group px={"sm"} gap="xs" wrap="nowrap">
-          <Button
-            size="compact-sm"
-            variant="default"
-            leftSection={<IconArrowsLeftRight size={15} stroke={1.9} />}
-            onClick={() => {
-              setImportExportTab("import");
-              setImportExportOpened(true);
-            }}
-            visibleFrom="md"
-          >
-            Import / Export
-          </Button>
-          <Button
-            component={Link}
-            to="/graph"
-            size="compact-sm"
-            variant={location.pathname === "/graph" ? "filled" : "default"}
-            leftSection={<IconTopologyStar3 size={15} stroke={1.9} />}
-            visibleFrom="md"
-          >
-            Knowledge Graph
-          </Button>
-          <Button
-            size="compact-sm"
-            variant="default"
-            leftSection={<IconWifi size={15} stroke={1.9} />}
-            onClick={() => setLanModalOpened(true)}
-            visibleFrom="md"
-          >
-            Wi-Fi Share
-          </Button>
           <Button
             size="compact-sm"
             variant="default"

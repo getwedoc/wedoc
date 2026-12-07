@@ -371,6 +371,35 @@
         transform: translateY(-2px);
       }
 
+      /* Intro Video Showcase */
+      .video-showcase {
+        margin: 48px auto 0;
+        max-width: 960px;
+      }
+
+      .video-frame {
+        border-radius: 18px;
+        border: 1px solid var(--border-strong);
+        background: #000000;
+        overflow: hidden;
+        box-shadow: 0 28px 80px rgba(0, 0, 0, 0.45);
+      }
+
+      .video-frame video {
+        display: block;
+        width: 100%;
+        height: auto;
+        aspect-ratio: 16 / 9;
+        background: #000000;
+      }
+
+      .video-caption {
+        margin-top: 12px;
+        font-size: 13px;
+        color: var(--muted);
+        text-align: center;
+      }
+
       /* Sections */
       section {
         padding: 72px 0;
@@ -554,6 +583,7 @@
         </a>
 
         <nav class="nav-links" aria-label="Primary">
+          <a href="#intro-video">Intro Video</a>
           <a href="#features">Features</a>
           <a href="#ai-mcp">AI &amp; MCP</a>
           <a href="#downloads">Download</a>
@@ -619,6 +649,24 @@
             <span class="folder-pill" style="background: #b45309">Operations</span>
             <span class="folder-pill" style="background: #be123c">Incident Runbooks</span>
             <span class="folder-pill" style="background: #15803d">Research Notes</span>
+          </div>
+
+          <div id="intro-video" class="video-showcase">
+            <div class="video-frame">
+              <video
+                controls
+                playsinline
+                preload="metadata"
+                poster="assets/wedoc-intro-poster.jpg"
+                aria-label="WeDoc Introduction Video"
+              >
+                <source src="assets/wedoc-intro.mp4" type="video/mp4" />
+                Your browser does not support HTML5 video.
+              </video>
+            </div>
+            <div class="video-caption">
+              Watch the 30-second introduction to WeDoc — offline-first workspaces, full-fill colored folders, Knowledge Graph, Private AI + MCP, and local Wi-Fi sharing.
+            </div>
           </div>
         </div>
       </section>

@@ -33,6 +33,8 @@
     "files": [
       "src/**/*",
       "assets/**/*",
+      "!assets/*.mp4",
+      "!assets/*.mov",
       "package.json"
     ],
     "extraResources": [

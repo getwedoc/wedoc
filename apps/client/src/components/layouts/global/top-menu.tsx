@@ -6,6 +6,7 @@ import {
   useMantineColorScheme,
 } from "@mantine/core";
 import {
+  IconArrowsLeftRight,
   IconBrightnessFilled,
   IconBrush,
   IconCheck,
@@ -20,6 +21,7 @@ import {
   IconUser,
   IconUserCircle,
   IconUsers,
+  IconWifi,
 } from "@tabler/icons-react";
 import { useDisclosure } from "@mantine/hooks";
 import { getSpaceUrl, getUserProfileUrl } from "@/lib/config.ts";
@@ -92,6 +94,20 @@ export default function TopMenu() {
           onClick={() => window.dispatchEvent(new Event("wedoc:open-workspaces"))}
         >
           Switch Workspace...
+        </Menu.Item>
+
+        <Menu.Item
+          leftSection={<IconWifi size={16} />}
+          onClick={() => window.dispatchEvent(new Event("wedoc:open-lan-share"))}
+        >
+          Wi-Fi Share
+        </Menu.Item>
+
+        <Menu.Item
+          leftSection={<IconArrowsLeftRight size={16} />}
+          onClick={() => window.dispatchEvent(new Event("wedoc:open-import"))}
+        >
+          Import / Export
         </Menu.Item>
 
         <Menu.Item

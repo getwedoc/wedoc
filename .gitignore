@@ -47,3 +47,5 @@ desktop/node_modules
 desktop/dist
 desktop/runtime
 desktop/runtime-bins
+desktop/assets/*.mp4
+desktop/assets/*.mov
