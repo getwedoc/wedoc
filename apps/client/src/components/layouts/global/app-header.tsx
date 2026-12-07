@@ -13,13 +13,17 @@ import React, { useEffect, useState } from "react";
 import TopMenu from "@/components/layouts/global/top-menu.tsx";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
-  IconServer,
+  IconFolders,
   IconSparkles,
   IconTopologyStar3,
   IconWifi,
 } from "@tabler/icons-react";
 import { WedocAiDrawer } from "@/features/wedoc/wedoc-ai-drawer.tsx";
 import { WedocLanModal } from "@/features/wedoc/wedoc-lan-modal.tsx";
+import {
+  WedocWorkspacesModal,
+  WorkspacesModalTab,
+} from "@/features/wedoc/wedoc-workspaces-modal.tsx";
 import useToggleAside from "@/hooks/use-toggle-aside.tsx";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { useAtom } from "jotai";
@@ -71,22 +75,38 @@ export function AppHeader() {
   const aiChatEnabled = workspace?.settings?.ai?.chat === true;
   const [aiDrawerOpened, setAiDrawerOpened] = useState(false);
   const [lanModalOpened, setLanModalOpened] = useState(false);
-
-  const isDesktop =
-    typeof window !== "undefined" &&
-    Boolean((window as any).wedocDesktop?.switchServer);
+  const [workspacesModalOpened, setWorkspacesModalOpened] = useState(false);
+  const [workspacesTab, setWorkspacesTab] = useState<WorkspacesModalTab>("local");
 
   useEffect(() => {
     const onOpenGraph = () => navigate("/graph");
     const onOpenLan = () => setLanModalOpened(true);
     const onOpenAi = () => setAiDrawerOpened(true);
+    const onOpenWorkspaces = () => {
+      setWorkspacesTab("local");
+      setWorkspacesModalOpened(true);
+    };
+    const onOpenNewWorkspace = () => {
+      setWorkspacesTab("create");
+      setWorkspacesModalOpened(true);
+    };
+    const onOpenRemoteServers = () => {
+      setWorkspacesTab("remote");
+      setWorkspacesModalOpened(true);
+    };
     window.addEventListener("wedoc:open-graph", onOpenGraph);
     window.addEventListener("wedoc:open-lan-share", onOpenLan);
     window.addEventListener("wedoc:open-ai-drawer", onOpenAi);
+    window.addEventListener("wedoc:open-workspaces", onOpenWorkspaces);
+    window.addEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
+    window.addEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
     return () => {
       window.removeEventListener("wedoc:open-graph", onOpenGraph);
       window.removeEventListener("wedoc:open-lan-share", onOpenLan);
       window.removeEventListener("wedoc:open-ai-drawer", onOpenAi);
+      window.removeEventListener("wedoc:open-workspaces", onOpenWorkspaces);
+      window.removeEventListener("wedoc:open-new-workspace", onOpenNewWorkspace);
+      window.removeEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
     };
   }, [navigate]);
 
@@ -184,17 +204,18 @@ export function AppHeader() {
           >
             AI &amp; MCP
           </Button>
-          {isDesktop && (
-            <Button
-              size="compact-sm"
-              variant="default"
-              leftSection={<IconServer size={15} stroke={1.9} />}
-              onClick={() => (window as any).wedocDesktop?.switchServer()}
-              visibleFrom="lg"
-            >
-              Servers
-            </Button>
-          )}
+          <Button
+            size="compact-sm"
+            variant="default"
+            leftSection={<IconFolders size={15} stroke={1.9} />}
+            onClick={() => {
+              setWorkspacesTab("local");
+              setWorkspacesModalOpened(true);
+            }}
+            visibleFrom="sm"
+          >
+            Workspaces
+          </Button>
           {aiChatEnabled && (
             <>
               <UnstyledButton
@@ -262,6 +283,11 @@ export function AppHeader() {
       <WedocLanModal
         opened={lanModalOpened}
         onClose={() => setLanModalOpened(false)}
+      />
+      <WedocWorkspacesModal
+        opened={workspacesModalOpened}
+        initialTab={workspacesTab}
+        onClose={() => setWorkspacesModalOpened(false)}
       />
     </>
   );

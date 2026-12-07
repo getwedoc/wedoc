@@ -11,6 +11,8 @@ import {
   IconCheck,
   IconChevronDown,
   IconDeviceDesktop,
+  IconFolderPlus,
+  IconFolders,
   IconLogout,
   IconMoon,
   IconSettings,
@@ -77,6 +79,20 @@ export default function TopMenu() {
       </Menu.Target>
       <Menu.Dropdown>
         <Menu.Label>{t("Workspace")}</Menu.Label>
+
+        <Menu.Item
+          leftSection={<IconFolderPlus size={16} />}
+          onClick={() => window.dispatchEvent(new Event("wedoc:open-new-workspace"))}
+        >
+          New Workspace...
+        </Menu.Item>
+
+        <Menu.Item
+          leftSection={<IconFolders size={16} />}
+          onClick={() => window.dispatchEvent(new Event("wedoc:open-workspaces"))}
+        >
+          Switch Workspace...
+        </Menu.Item>
 
         <Menu.Item
           component={Link}

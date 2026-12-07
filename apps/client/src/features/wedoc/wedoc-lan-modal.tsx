@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button, Code, Group, Modal, Paper, Stack, Text } from "@mantine/core";
-import { fetchLanInfo } from "@/features/wedoc/wedoc-api";
+import { copyToClipboard, fetchLanInfo } from "@/features/wedoc/wedoc-api";
 
 interface WedocLanModalProps {
   opened: boolean;
@@ -25,11 +25,11 @@ export function WedocLanModal({ opened, onClose }: WedocLanModalProps) {
 
   const copyUrl = async () => {
     if (!info?.url) return;
-    try {
-      await navigator.clipboard.writeText(info.url);
+    const ok = await copyToClipboard(info.url);
+    if (ok) {
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
-    } catch {}
+    }
   };
 
   return (

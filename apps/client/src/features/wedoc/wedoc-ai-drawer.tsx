@@ -16,6 +16,7 @@ import {
   TextInput,
 } from "@mantine/core";
 import {
+  copyToClipboard,
   fetchOllamaModels,
   loadAiConfig,
   saveAiConfig,
@@ -131,11 +132,11 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
   };
 
   const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       setCopiedLabel(label);
       setTimeout(() => setCopiedLabel(""), 2000);
-    } catch {}
+    }
   };
 
   return (
@@ -366,7 +367,7 @@ export function WedocAiDrawer({ opened, onClose }: WedocAiDrawerProps) {
                 <Text size="sm" fw={700}>
                   WeDoc Desktop MCP
                 </Text>
-                <Code>wedoc · v2.6.1</Code>
+                <Code>wedoc · v2.6.2</Code>
               </Group>
               <Text size="xs" c="dimmed" mt={4}>
                 8 live tools: workspace info, spaces, pages, search, read, knowledge graph, create space, and create page.

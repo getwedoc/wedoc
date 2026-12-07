@@ -17,6 +17,7 @@ import {
   Title,
 } from "@mantine/core";
 import {
+  copyToClipboard,
   fetchOllamaModels,
   loadAiConfig,
   saveAiConfig,
@@ -24,7 +25,7 @@ import {
   WedocAiConfig,
 } from "@/features/wedoc/wedoc-api";
 
-const WEDOC_APP_VERSION = "2.6.1";
+const WEDOC_APP_VERSION = "2.6.2";
 
 const MCP_TOOLS = [
   {
@@ -138,11 +139,11 @@ export default function WedocAiSettingsPage() {
   };
 
   const copyText = async (text: string, label: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
+    const ok = await copyToClipboard(text);
+    if (ok) {
       setCopiedLabel(label);
       setTimeout(() => setCopiedLabel(""), 2200);
-    } catch {}
+    }
   };
 
   return (

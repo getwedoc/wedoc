@@ -212,16 +212,16 @@ export default function GlobalSidebar() {
       </ScrollArea>
 
       <div className={classes.bottomSection}>
-        {typeof window !== "undefined" &&
-          Boolean((window as any).wedocDesktop?.chooseWorkspaceFolder) && (
-            <UnstyledButton
-              className={classes.link}
-              onClick={() => (window as any).wedocDesktop?.chooseWorkspaceFolder()}
-            >
-              <IconFolderOpen className={classes.linkIcon} stroke={2} />
-              <span>Local Save Folder</span>
-            </UnstyledButton>
-          )}
+        <UnstyledButton
+          className={classes.link}
+          onClick={() => {
+            handleNavClick();
+            window.dispatchEvent(new Event("wedoc:open-workspaces"));
+          }}
+        >
+          <IconFolderOpen className={classes.linkIcon} stroke={2} />
+          <span>Workspaces</span>
+        </UnstyledButton>
         <UnstyledButton
           className={classes.link}
           onClick={openInvite}

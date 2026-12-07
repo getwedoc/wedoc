@@ -107,12 +107,13 @@ class EmbeddedWedocRuntime {
   constructor(options = {}) {
     this.appSupportDir =
       options.appSupportDir ||
-      options.userDataDir ||
       path.join(os.homedir(), "Library", "Application Support", "WeDoc");
     this.workspaceDir =
       options.workspaceDir ||
       options.userDataDir ||
-      path.join(os.homedir(), "Documents", "WeDoc");
+      path.join(os.homedir(), "Documents", "WeDoc Workspaces", "My WeDoc");
+    this.workspaceName =
+      options.workspaceName || path.basename(this.workspaceDir) || "My WeDoc";
     this.dataRootDir = options.userDataDir
       ? options.userDataDir
       : path.join(this.workspaceDir, ".wedoc-data");
@@ -135,9 +136,10 @@ class EmbeddedWedocRuntime {
     this.recentLogs = [];
   }
 
-  setWorkspaceDir(nextDir) {
+  setWorkspaceDir(nextDir, nextName) {
     if (!nextDir) return;
     this.workspaceDir = nextDir;
+    this.workspaceName = nextName || path.basename(nextDir) || "My WeDoc";
     this.dataRootDir = path.join(nextDir, ".wedoc-data");
     this.mirrorCache.clear();
   }
@@ -436,6 +438,7 @@ class EmbeddedWedocRuntime {
     // Persist runtime info in both workspace .wedoc-data and Application Support (so MCP always finds active DB)
     const nextCfg = {
       ...cfg,
+      workspaceName: this.workspaceName,
       workspaceDir: this.workspaceDir,
       httpPort,
       httpUrl,
@@ -619,7 +622,7 @@ class EmbeddedWedocRuntime {
 
     // 1. Try initial workspace setup (succeeds automatically on first launch)
     const setupRes = await this._postJson(port, "/api/auth/setup", {
-      workspaceName: "My WeDoc",
+      workspaceName: this.workspaceName || "My WeDoc",
       name: displayName,
       email: cfg.localEmail,
       password: cfg.localPassword,

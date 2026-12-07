@@ -13,7 +13,7 @@ export default function AppVersion() {
         target="_blank"
         rel="noopener noreferrer"
       >
-        WeDoc v2.6.1 · Open Source (AGPL-3.0)
+        WeDoc v2.6.2 · Open Source (AGPL-3.0)
       </Text>
     </div>
   );
