@@ -87,18 +87,21 @@ export async function fetchOllamaModels(ollamaUrl: string): Promise<{ ok: boolea
   return res.data;
 }
 
-export async function sendWedocAiChat(payload: {
-  prompt: string;
-  history: Array<{ role: string; content: string }>;
-  useWorkspaceRag: boolean;
-  config: WedocAiConfig;
-}): Promise<{
+export async function sendWedocAiChat(
+  payload: {
+    prompt: string;
+    history: Array<{ role: string; content: string }>;
+    useWorkspaceRag: boolean;
+    config: WedocAiConfig;
+  },
+  signal?: AbortSignal,
+): Promise<{
   ok: boolean;
   reply?: string;
   error?: string;
   sources?: Array<{ id: string; title: string; slugId: string; spaceSlug: string }>;
 }> {
-  const res = await api.post("/wedoc/ai/chat", payload);
+  const res = await api.post("/wedoc/ai/chat", payload, { signal });
   return res.data;
 }
 
