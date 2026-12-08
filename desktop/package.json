@@ -1,6 +1,6 @@
 {
   "name": "wedoc-desktop",
-  "version": "2.6.6",
+  "version": "2.7.0",
   "description": "WeDoc Desktop — Unified Offline & LAN Collaborative Knowledge Base, Knowledge Graph & Local AI + MCP",
   "main": "src/main.js",
   "author": {

@@ -615,6 +615,81 @@ export async function fetchLanInfo(): Promise<{
   return res.data;
 }
 
+export type WedocSyncMode = "off" | "folder" | "git";
+
+export interface WedocSyncConfig {
+  mode: WedocSyncMode;
+  syncFolderPath: string;
+  gitRemoteUrl: string;
+  gitBranch: string;
+  lastSyncAt: string | null;
+  lastSyncOk: boolean | null;
+  lastSyncSummary: string;
+  lastSyncedPages: number;
+}
+
+export async function fetchWorkspaceSyncStatus(): Promise<{
+  ok: boolean;
+  config: WedocSyncConfig;
+}> {
+  const res = await api.get("/wedoc/sync/status");
+  return res.data;
+}
+
+export async function saveWorkspaceSyncConfig(
+  patch: Partial<WedocSyncConfig>,
+): Promise<{ ok: boolean; config: WedocSyncConfig }> {
+  const res = await api.post("/wedoc/sync/config", patch);
+  return res.data;
+}
+
+export async function runWorkspaceSync(): Promise<{
+  ok: boolean;
+  config: WedocSyncConfig;
+  summary: string;
+  error?: string;
+}> {
+  const res = await api.post("/wedoc/sync/run", {});
+  return res.data;
+}
+
+export interface SemanticSearchHit {
+  id: string;
+  slugId: string;
+  title: string;
+  spaceName: string;
+  spaceSlug: string;
+  score: number;
+  mode: "ollama" | "hybrid-local";
+  excerpt: string;
+}
+
+export async function semanticSearchWorkspace(
+  query: string,
+  limit = 8,
+  ollamaUrl?: string,
+): Promise<{
+  ok: boolean;
+  mode: "ollama" | "hybrid-local";
+  ollamaModel: string | null;
+  indexedCount: number;
+  results: SemanticSearchHit[];
+}> {
+  const res = await api.post("/wedoc/semantic/search", { query, limit, ollamaUrl });
+  return res.data;
+}
+
+export async function reindexWorkspaceSemantic(ollamaUrl?: string): Promise<{
+  ok: boolean;
+  indexedCount: number;
+  updatedCount: number;
+  ollamaModel: string | null;
+  mode: "ollama" | "hybrid-local";
+}> {
+  const res = await api.post("/wedoc/semantic/reindex", { ollamaUrl });
+  return res.data;
+}
+
 export async function copyToClipboard(text: string): Promise<boolean> {
   try {
     if (navigator.clipboard && window.isSecureContext) {

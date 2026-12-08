@@ -38,6 +38,7 @@ import {
   IconVariable,
   IconMoodSmile,
   IconRotate2,
+  IconSparkles,
   IconSuperscript,
 } from "@tabler/icons-react";
 import {
@@ -79,6 +80,16 @@ import { Feature } from "@/ee/features";
 
 const CommandGroups: SlashMenuGroupedItemsType = {
   basic: [
+    {
+      title: "WeDoc AI (Inline Diff)",
+      description: "Draft, rewrite, or summarize directly inside this page with Accept/Reject diff preview (Cmd+J).",
+      searchTerms: ["ai", "wedoc ai", "generate", "rewrite", "summarize", "assistant"],
+      icon: IconSparkles,
+      command: ({ editor, range }: CommandProps) => {
+        editor.chain().focus().deleteRange(range).run();
+        window.dispatchEvent(new Event("wedoc:open-inline-ai"));
+      },
+    },
     {
       title: "Text",
       description: "Just start typing with plain text.",

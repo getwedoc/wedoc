@@ -42,6 +42,7 @@ import {
   WedocAiSkill,
   WedocSkillCategory,
 } from "@/features/wedoc/wedoc-api";
+import { buildMcpSnippets } from "@/features/wedoc/wedoc-platform";
 
 const WEDOC_APP_VERSION = "2.6.5";
 
@@ -132,23 +133,25 @@ export default function WedocAiSettingsPage() {
       .catch(() => {});
   }, []);
 
-  const claudeCliCommand =
-    "claude mcp add wedoc -- node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
+  const [mcpMeta, setMcpMeta] = useState<{ path?: string; platform?: string }>({});
 
-  const geminiCliCommand =
-    "gemini mcp add wedoc node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
+  useEffect(() => {
+    const desktop = (window as any).wedocDesktop;
+    if (desktop && typeof desktop.getConfig === "function") {
+      desktop
+        .getConfig()
+        .then((info: any) => {
+          if (info?.mcpServerPath || info?.platform) {
+            setMcpMeta({ path: info.mcpServerPath, platform: info.platform });
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
 
-  const mcpJson = JSON.stringify(
-    {
-      mcpServers: {
-        wedoc: {
-          command: "node",
-          args: ["~/Library/Application Support/WeDoc/mcp-server.js"],
-        },
-      },
-    },
-    null,
-    2,
+  const { claudeCliCommand, geminiCliCommand, mcpJson } = buildMcpSnippets(
+    mcpMeta.path,
+    mcpMeta.platform,
   );
 
   const handleSave = (e: React.FormEvent) => {

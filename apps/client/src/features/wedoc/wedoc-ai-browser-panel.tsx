@@ -51,9 +51,13 @@ import {
   browserFetch,
   browserSearch,
   captureWebScreenshot,
+  insertImageToWedocPage,
   saveBrowserPageToWedoc,
   WebSearchResultItem,
 } from "@/features/wedoc/wedoc-api";
+import { useAtomValue } from "jotai";
+import { pageEditorBindingAtom } from "@/features/editor/atoms/editor-atoms";
+import { workspaceAtom } from "@/features/user/atoms/current-user-atom";
 import {
   buildDomSnapshotScript,
   clearOverlaysScript,
@@ -423,25 +427,66 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
     // Track last external URL synced from parent so user tab switches / new tabs / closes NEVER snap back!
     const lastExternalUrlRef = useRef<string>(state.url || "");
 
-    // Multi-tab state — initialize with a real tab ID immediately
-    const initialTab = useMemo(
-      () =>
-        createTab(
-          state.url && state.url !== "about:blank" ? state.url : "",
-          state.url && state.url !== "about:blank"
-            ? state.title && state.title !== "WeDoc Research Activity"
-              ? state.title
-              : getDomainLabel(state.url)
-            : "New Tab",
-        ),
-      // eslint-disable-next-line react-hooks/exhaustive-deps
-      [],
-    );
+    const workspace = useAtomValue(workspaceAtom);
+    const editorBinding = useAtomValue(pageEditorBindingAtom);
+    const tabsStorageKey = `wedoc.edgeTabs.${workspace?.id || "default"}`;
 
-    const [tabs, setTabs] = useState<BrowserTab[]>(() => [initialTab]);
-    const [activeTabId, setActiveTabId] = useState<string>(() => initialTab.id);
-    const activeTabIdRef = useRef<string>(initialTab.id);
+    // Multi-tab state — restore saved tab session per workspace when available
+    const initialSession = useMemo(() => {
+      try {
+        const raw = localStorage.getItem(tabsStorageKey);
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed?.tabs) && parsed.tabs.length > 0) {
+            const restored: BrowserTab[] = parsed.tabs
+              .slice(0, 12)
+              .map((t: any) => ({
+                id: String(t.id || `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+                url: String(t.url || ""),
+                title: String(t.title || (t.url ? getDomainLabel(t.url) : "New Tab")),
+                loading: false,
+                canGoBack: false,
+                canGoForward: false,
+                error: null,
+              }));
+            const validActive = restored.some((t) => t.id === parsed.activeTabId)
+              ? String(parsed.activeTabId)
+              : restored[0].id;
+            return { tabs: restored, activeTabId: validActive };
+          }
+        }
+      } catch {}
+      const fallback = createTab(
+        state.url && state.url !== "about:blank" ? state.url : "",
+        state.url && state.url !== "about:blank"
+          ? state.title && state.title !== "WeDoc Research Activity"
+            ? state.title
+            : getDomainLabel(state.url)
+          : "New Tab",
+      );
+      return { tabs: [fallback], activeTabId: fallback.id };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+
+    const [tabs, setTabs] = useState<BrowserTab[]>(() => initialSession.tabs);
+    const [activeTabId, setActiveTabId] = useState<string>(() => initialSession.activeTabId);
+    const activeTabIdRef = useRef<string>(initialSession.activeTabId);
     activeTabIdRef.current = activeTabId;
+
+    // Persist multi-tab session per workspace
+    useEffect(() => {
+      try {
+        const payload = {
+          activeTabId,
+          tabs: tabs.slice(0, 12).map((t) => ({
+            id: t.id,
+            url: t.url || "",
+            title: t.title || "New Tab",
+          })),
+        };
+        localStorage.setItem(tabsStorageKey, JSON.stringify(payload));
+      } catch {}
+    }, [tabs, activeTabId, tabsStorageKey]);
 
     const activeTab = useMemo(() => {
       return tabs.find((t) => t.id === activeTabId) || tabs[0];
@@ -1184,6 +1229,104 @@ export const WedocAiBrowserPanel = forwardRef<WedocBrowserHandle, WedocAiBrowser
         setSaving(false);
       }
     };
+
+    // Listen for right-click Clip-to-Page / Ask-AI / Open-in-New-Tab events from Electron <webview>
+    useEffect(() => {
+      const onBrowserClip = async (ev: Event) => {
+        const detail = (ev as CustomEvent)?.detail || {};
+        const action = String(detail.action || "");
+        if (!action) return;
+
+        if (action === "open-new-tab" && detail.url) {
+          openUrlInTab(String(detail.url), String(detail.title || ""), true);
+          return;
+        }
+
+        if (action === "clip-page") {
+          await handleSaveToWedoc();
+          return;
+        }
+
+        if (action === "ask-selection" && detail.text) {
+          onAskAiAboutPage({
+            url: String(detail.url || currentUrl),
+            title: String(detail.title || currentTitle),
+            content: `Selected excerpt from page:\n\n${String(detail.text)}`,
+          });
+          return;
+        }
+
+        if (action === "ask-image" && detail.imageUrl) {
+          onAskAiAboutPage({
+            url: String(detail.url || currentUrl),
+            title: String(detail.title || currentTitle),
+            content: `Please analyze this image from the page: ${String(detail.imageUrl)}`,
+          });
+          return;
+        }
+
+        if (action === "clip-selection" && detail.text) {
+          const text = String(detail.text).trim();
+          const sourceUrl = String(detail.url || currentUrl || "");
+          const sourceTitle = String(detail.title || currentTitle || sourceUrl);
+          const activeEd = editorBinding?.editor;
+          if (activeEd && editorBinding?.editable) {
+            const safeHtml = `<blockquote><p>${text
+              .replace(/&/g, "&amp;")
+              .replace(/</g, "&lt;")
+              .replace(/>/g, "&gt;")
+              .replace(/\n+/g, "<br/>")}</p></blockquote><p><em>Source: <a href="${sourceUrl}">${sourceTitle}</a></em></p>`;
+            activeEd.chain().focus().insertContent(safeHtml).run();
+            setInteractionNotice("Clipped selection into active WeDoc page.");
+            setTimeout(() => setInteractionNotice(null), 2600);
+          } else {
+            const res = await saveBrowserPageToWedoc({
+              url: sourceUrl,
+              title: `${sourceTitle} — Clip`,
+              content: `> ${text.replace(/\n/g, "\n> ")}\n\nSource: [${sourceTitle}](${sourceUrl})`,
+            });
+            if (res.ok && res.page?.navigateTo) {
+              onSavedPage(res.page.navigateTo);
+              setInteractionNotice("Created a new WeDoc page with clipped selection.");
+              setTimeout(() => setInteractionNotice(null), 2600);
+            }
+          }
+          return;
+        }
+
+        if (action === "clip-image" && detail.imageUrl) {
+          const imageUrl = String(detail.imageUrl);
+          const sourceTitle = String(detail.title || currentTitle || "Clipped Image");
+          if (editorBinding?.pageId) {
+            setInteractionNotice("Importing clipped image into active WeDoc page...");
+            const res = await insertImageToWedocPage({
+              pageSlugOrId: editorBinding.pageId,
+              imageUrl,
+              caption: sourceTitle,
+              width: "100%",
+            });
+            if (res?.ok) {
+              setInteractionNotice("Clipped image inserted into active WeDoc page.");
+            } else {
+              setInteractionNotice(res?.error || "Could not import clipped image.");
+            }
+            setTimeout(() => setInteractionNotice(null), 2800);
+          } else {
+            onAskAiAboutPage({
+              url: String(detail.url || currentUrl),
+              title: sourceTitle,
+              content: `Please insert this image into a page: ${imageUrl}`,
+            });
+          }
+        }
+      };
+
+      window.addEventListener("wedoc:browser-clip", onBrowserClip as EventListener);
+      return () => {
+        window.removeEventListener("wedoc:browser-clip", onBrowserClip as EventListener);
+      };
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [editorBinding, currentUrl, currentTitle, openUrlInTab, onAskAiAboutPage, onSavedPage]);
 
     const handleCaptureScreenshot = async () => {
       const target = currentUrl || addressInput;

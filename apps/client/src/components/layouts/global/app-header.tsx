@@ -13,6 +13,7 @@ import React, { useEffect, useState } from "react";
 import TopMenu from "@/components/layouts/global/top-menu.tsx";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
+  IconDownload,
   IconFolders,
   IconGlobe,
   IconSparkles,
@@ -34,6 +35,7 @@ import {
   ImportExportTab,
   WedocImportExportModal,
 } from "@/features/wedoc/wedoc-import-export-modal.tsx";
+import { WedocInlineAiModal } from "@/features/wedoc/wedoc-inline-ai-modal.tsx";
 import useToggleAside from "@/hooks/use-toggle-aside.tsx";
 import APP_ROUTE from "@/lib/app-route.ts";
 import { useAtom } from "jotai";
@@ -101,6 +103,36 @@ export function AppHeader() {
   const [workspacesTab, setWorkspacesTab] = useState<WorkspacesModalTab>("local");
   const [importExportOpened, setImportExportOpened] = useState(false);
   const [importExportTab, setImportExportTab] = useState<ImportExportTab>("import");
+  const [inlineAiOpened, setInlineAiOpened] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<{
+    latestVersion: string;
+    downloadUrl: string;
+    releaseUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const desktop = (window as any).wedocDesktop;
+    if (!desktop || typeof desktop.checkUpdates !== "function") return;
+    let active = true;
+    const timer = setTimeout(() => {
+      desktop
+        .checkUpdates(false)
+        .then((res: any) => {
+          if (active && res?.ok && res?.updateAvailable && res?.latestVersion) {
+            setAvailableUpdate({
+              latestVersion: res.latestVersion,
+              downloadUrl: res.downloadUrl || res.releaseUrl,
+              releaseUrl: res.releaseUrl,
+            });
+          }
+        })
+        .catch(() => {});
+    }, 4000);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, []);
 
   useEffect(() => {
     const onOpenGraph = () => navigate("/graph");
@@ -128,7 +160,13 @@ export function AppHeader() {
       setImportExportTab("export");
       setImportExportOpened(true);
     };
+    const onOpenInlineAi = () => setInlineAiOpened(true);
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") {
+        e.preventDefault();
+        onOpenInlineAi();
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.shiftKey) {
         const key = e.key.toLowerCase();
         if (key === "i") {
@@ -156,8 +194,10 @@ export function AppHeader() {
     window.addEventListener("wedoc:open-remote-servers", onOpenRemoteServers);
     window.addEventListener("wedoc:open-import", onOpenImport);
     window.addEventListener("wedoc:open-export", onOpenExport);
+    window.addEventListener("wedoc:open-inline-ai", onOpenInlineAi);
     window.addEventListener("keydown", onKeyDown);
     return () => {
+      window.removeEventListener("wedoc:open-inline-ai", onOpenInlineAi);
       window.removeEventListener("wedoc:open-graph", onOpenGraph);
       window.removeEventListener("wedoc:open-lan-share", onOpenLan);
       window.removeEventListener("wedoc:open-ai-drawer", onOpenAi);
@@ -352,6 +392,30 @@ export function AppHeader() {
               </Tooltip>
             </>
           )}
+          {availableUpdate && !isCompactHeader && (
+            <Tooltip
+              label={`WeDoc v${availableUpdate.latestVersion} is available — click to download`}
+              withArrow
+            >
+              <Button
+                size="compact-xs"
+                variant="outline"
+                leftSection={<IconDownload size={13} stroke={2} />}
+                onClick={() => {
+                  const desktop = (window as any).wedocDesktop;
+                  const target = availableUpdate.downloadUrl || availableUpdate.releaseUrl;
+                  if (desktop?.openExternal) {
+                    desktop.openExternal(target);
+                  } else {
+                    window.open(target, "_blank", "noopener");
+                  }
+                }}
+                visibleFrom="md"
+              >
+                v{availableUpdate.latestVersion}
+              </Button>
+            </Tooltip>
+          )}
           <NotificationPopover />
           {isCloud() && isTrial && trialDaysLeft !== 0 && (
             <Badge
@@ -382,6 +446,10 @@ export function AppHeader() {
         opened={importExportOpened}
         initialTab={importExportTab}
         onClose={() => setImportExportOpened(false)}
+      />
+      <WedocInlineAiModal
+        opened={inlineAiOpened}
+        onClose={() => setInlineAiOpened(false)}
       />
     </>
   );

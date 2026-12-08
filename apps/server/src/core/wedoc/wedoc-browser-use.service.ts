@@ -4,6 +4,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { getWedocAppSupportDir } from './wedoc-paths.util';
+import { WedocWebResearchService } from './wedoc-web-research.service';
 import { WedocAiConfigDto } from './wedoc.service';
 
 export interface BrowserUseStreamEvent {
@@ -23,6 +24,8 @@ export interface BrowserUseRunResult {
 
 @Injectable()
 export class WedocBrowserUseService {
+  constructor(private readonly webResearch: WedocWebResearchService) {}
+
   private resolveEngineDir(): string | null {
     const appSupport = getWedocAppSupportDir();
     const resourcesPath = (process as NodeJS.Process & { resourcesPath?: string }).resourcesPath;
@@ -74,16 +77,17 @@ export class WedocBrowserUseService {
     error?: string;
   }> {
     const engineDir = this.resolveEngineDir();
-    if (!engineDir) {
-      return { ok: false, ready: false, error: 'WeDoc browser-use engine directory not found.' };
-    }
-    const pythonBin = this.resolvePythonBin(engineDir);
-    if (!pythonBin) {
+    const pythonBin = engineDir ? this.resolvePythonBin(engineDir) : null;
+    if (!engineDir || !pythonBin) {
+      // Built-in zero-setup Node.js Deep Research engine is always available on Windows, Linux, and macOS
       return {
-        ok: false,
-        ready: false,
-        engineDir,
-        error: 'Python virtual environment for browser-use is not installed yet.',
+        ok: true,
+        ready: true,
+        version: 'wedoc-native-2.7',
+        python: 'built-in-node',
+        chromePath: null,
+        chromeAvailable: true,
+        engineDir: engineDir || null,
       };
     }
 
@@ -137,6 +141,143 @@ export class WedocBrowserUseService {
     });
   }
 
+  private async runNativeZeroSetupResearch(
+    params: {
+      task: string;
+      startUrl?: string;
+      visitedUrls?: Array<{ url: string; title?: string }>;
+    },
+    onEvent?: (ev: BrowserUseStreamEvent) => void,
+    signal?: AbortSignal,
+  ): Promise<BrowserUseRunResult> {
+    const startedAt = Date.now();
+    const visited: Array<{ url: string; title: string }> = [];
+    const emit = (ev: BrowserUseStreamEvent) => {
+      try {
+        onEvent?.(ev);
+      } catch {}
+    };
+
+    if (signal?.aborted) {
+      emit({ event: 'error', error: 'Stopped by you.', visitedUrls: [] });
+      return { ok: false, error: 'Stopped by you.', visitedUrls: [] };
+    }
+
+    emit({
+      event: 'status',
+      stage: 'starting',
+      message: 'Running WeDoc built-in Deep Research engine (zero-setup mode)...',
+    });
+
+    const query = String(params.task || '').trim();
+    const candidateUrls: Array<{ url: string; title: string; snippet?: string }> = [];
+    if (params.startUrl && /^https?:\/\//i.test(params.startUrl)) {
+      candidateUrls.push({ url: params.startUrl, title: params.startUrl });
+    }
+
+    emit({ event: 'log', message: `Searching public web sources for: ${query}` });
+    try {
+      const searchRes = await this.webResearch.webSearch(query, 6);
+      for (const hit of searchRes?.results || []) {
+        if (hit?.url && !candidateUrls.some((c) => c.url === hit.url)) {
+          candidateUrls.push({
+            url: hit.url,
+            title: hit.title || hit.url,
+            snippet: hit.snippet,
+          });
+        }
+      }
+    } catch {}
+
+    const extracts: Array<{ title: string; url: string; excerpt: string }> = [];
+    const targets = candidateUrls.slice(0, 4);
+    let step = 0;
+
+    for (const item of targets) {
+      if (signal?.aborted) {
+        emit({ event: 'error', error: 'Stopped by you.', visitedUrls: visited });
+        return { ok: false, error: 'Stopped by you.', visitedUrls: visited };
+      }
+      step += 1;
+      emit({
+        event: 'log',
+        step,
+        url: item.url,
+        title: item.title,
+        message: `Reading source ${step}/${targets.length}: ${item.title}`,
+      });
+      try {
+        const page = await this.webResearch.browseUrl(item.url);
+        const pageTitle = page?.title || item.title || item.url;
+        const cleanText = String(page?.content || page?.excerpt || item.snippet || '')
+          .replace(/\s+/g, ' ')
+          .trim()
+          .slice(0, 1400);
+        visited.push({ url: item.url, title: pageTitle });
+        if (cleanText.length > 60) {
+          extracts.push({ title: pageTitle, url: item.url, excerpt: cleanText });
+        }
+      } catch {
+        if (item.snippet) {
+          visited.push({ url: item.url, title: item.title });
+          extracts.push({ title: item.title, url: item.url, excerpt: item.snippet });
+        }
+      }
+    }
+
+    let imageSection = '';
+    try {
+      emit({ event: 'log', message: 'Finding verified reference visuals...' });
+      const imgRes = await this.webResearch.findImages(query, 2, true);
+      const validImgs = (imgRes?.images || []).filter((i) => i?.viewUrl || i?.url);
+      if (validImgs.length > 0) {
+        imageSection =
+          '\n\n### Verified Visual References\n' +
+          validImgs
+            .map((img) => `![${img.alt || query}](${img.viewUrl || img.url})`)
+            .join('\n\n');
+      }
+    } catch {}
+
+    const durationSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+    const reportLines: string[] = [
+      `## Deep Research Summary: ${query}`,
+      '',
+    ];
+
+    if (extracts.length === 0) {
+      reportLines.push(
+        'No readable public web pages could be fetched directly (check internet connectivity or open a source directly in the Edge Browser panel).',
+      );
+    } else {
+      for (const ex of extracts) {
+        reportLines.push(`### ${ex.title}`);
+        reportLines.push(ex.excerpt);
+        reportLines.push(`Source: [${ex.title}](${ex.url})`);
+        reportLines.push('');
+      }
+    }
+
+    const finalResult = `${reportLines.join('\n')}${imageSection}`.trim();
+    emit({
+      event: 'done',
+      status: 'completed',
+      finalResult,
+      steps: step,
+      durationSeconds,
+      visitedUrls: visited,
+    });
+
+    return {
+      ok: true,
+      status: 'completed',
+      finalResult,
+      steps: step,
+      durationSeconds,
+      visitedUrls: visited,
+    };
+  }
+
   async runDeepResearch(
     params: {
       task: string;
@@ -154,15 +295,9 @@ export class WedocBrowserUseService {
     signal?: AbortSignal,
   ): Promise<BrowserUseRunResult> {
     const engineDir = this.resolveEngineDir();
-    if (!engineDir) {
-      return { ok: false, error: 'WeDoc browser-use engine directory not found.' };
-    }
-    const pythonBin = this.resolvePythonBin(engineDir);
-    if (!pythonBin) {
-      return {
-        ok: false,
-        error: 'WeDoc browser-use Python environment is not initialized yet.',
-      };
+    const pythonBin = engineDir ? this.resolvePythonBin(engineDir) : null;
+    if (!engineDir || !pythonBin) {
+      return await this.runNativeZeroSetupResearch(params, onEvent, signal);
     }
 
     const runnerPath = path.join(engineDir, 'wedoc_browser_runner.py');

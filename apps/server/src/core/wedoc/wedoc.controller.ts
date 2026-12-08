@@ -12,6 +12,7 @@ import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
 import { WedocBrowserUseService } from './wedoc-browser-use.service';
 import { WedocChatSessionDto, WedocChatsService } from './wedoc-chats.service';
+import { WedocSyncConfig, WedocSyncService } from './wedoc-sync.service';
 import {
   BrowserBridgeResult,
   BrowserUseAction,
@@ -28,6 +29,7 @@ export class WedocController {
     private readonly browserBridge: WedocBrowserBridgeService,
     private readonly browserUseService: WedocBrowserUseService,
     private readonly chatsService: WedocChatsService,
+    private readonly syncService: WedocSyncService,
   ) {}
 
   @HttpCode(HttpStatus.OK)
@@ -598,5 +600,58 @@ export class WedocController {
   @Post('lan-info')
   async getLanInfo() {
     return this.wedocService.getLanInfo();
+  }
+
+  // Local Semantic Search (Ollama embeddings + offline hybrid vector fallback)
+  @HttpCode(HttpStatus.OK)
+  @Post('semantic/search')
+  async semanticSearch(
+    @AuthUser() user: User,
+    @AuthWorkspace() workspace: Workspace,
+    @Body() body: { query: string; limit?: number; ollamaUrl?: string },
+  ) {
+    return this.wedocService.semanticSearchWorkspace(
+      user.id,
+      workspace.id,
+      body?.query || '',
+      body?.limit || 8,
+      body?.ollamaUrl,
+    );
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('semantic/reindex')
+  async semanticReindex(
+    @AuthUser() user: User,
+    @AuthWorkspace() workspace: Workspace,
+    @Body() body: { ollamaUrl?: string },
+  ) {
+    return this.wedocService.reindexWorkspaceSemantic(
+      user.id,
+      workspace.id,
+      body?.ollamaUrl,
+    );
+  }
+
+  // Cross-Device Workspace Sync (Folder Sync for iCloud/OneDrive/Dropbox + Git Remote Sync)
+  @HttpCode(HttpStatus.OK)
+  @Get('sync/status')
+  async getSyncStatus(@AuthWorkspace() workspace: Workspace) {
+    return { ok: true, config: this.syncService.getConfig(workspace.id) };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('sync/config')
+  async saveSyncConfig(
+    @AuthWorkspace() workspace: Workspace,
+    @Body() body: Partial<WedocSyncConfig>,
+  ) {
+    return { ok: true, config: this.syncService.saveConfig(workspace.id, body || {}) };
+  }
+
+  @HttpCode(HttpStatus.OK)
+  @Post('sync/run')
+  async runSync(@AuthWorkspace() workspace: Workspace) {
+    return this.syncService.runSync(workspace.id);
   }
 }

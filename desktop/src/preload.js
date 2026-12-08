@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld("wedocDesktop", {
   isDesktop: true,
   hasWebview: true,
   getConfig: () => ipcRenderer.invoke("wedoc:get-config"),
+  checkUpdates: (force = false) => ipcRenderer.invoke("wedoc:check-updates", force),
+  chooseSyncFolder: (defaultPath) => ipcRenderer.invoke("wedoc:choose-sync-folder", defaultPath),
   openExternal: (url) => ipcRenderer.invoke("wedoc:open-external", url),
   openLocalWorkspace: () => ipcRenderer.invoke("wedoc:open-local"),
   createWorkspace: (payload) => ipcRenderer.invoke("wedoc:create-workspace", payload),

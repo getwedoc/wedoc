@@ -76,6 +76,7 @@ import {
   CropTargetImage,
   WedocImageCropModal,
 } from "@/features/wedoc/wedoc-image-crop-modal";
+import { buildMcpSnippets } from "@/features/wedoc/wedoc-platform";
 import {
   BrowserResearchState,
   WedocAiBrowserPanel,
@@ -740,23 +741,29 @@ export function WedocAiDrawer({ opened: openedProp, onClose: onCloseProp }: Wedo
     return `OpenAI · ${cfg.openaiModel || "gpt-4o-mini"}`;
   }, [cfg]);
 
-  const mcpCommand =
-    "claude mcp add wedoc -- node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
+  const [desktopMcpMeta, setDesktopMcpMeta] = useState<{ path?: string; platform?: string }>({});
 
-  const geminiCommand =
-    "gemini mcp add wedoc node ~/Library/Application\\ Support/WeDoc/mcp-server.js";
+  useEffect(() => {
+    const desktop = (window as any).wedocDesktop;
+    if (desktop && typeof desktop.getConfig === "function") {
+      desktop
+        .getConfig()
+        .then((info: any) => {
+          if (info?.mcpServerPath || info?.platform) {
+            setDesktopMcpMeta({ path: info.mcpServerPath, platform: info.platform });
+          }
+        })
+        .catch(() => {});
+    }
+  }, []);
 
-  const mcpJson = JSON.stringify(
-    {
-      mcpServers: {
-        wedoc: {
-          command: "node",
-          args: ["~/Library/Application Support/WeDoc/mcp-server.js"],
-        },
-      },
-    },
-    null,
-    2,
+  const {
+    claudeCliCommand: mcpCommand,
+    geminiCliCommand: geminiCommand,
+    mcpJson,
+  } = useMemo(
+    () => buildMcpSnippets(desktopMcpMeta.path, desktopMcpMeta.platform),
+    [desktopMcpMeta.path, desktopMcpMeta.platform],
   );
 
   const appendActivityLog = useCallback((line: string) => {

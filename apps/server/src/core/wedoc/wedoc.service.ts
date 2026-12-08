@@ -10,6 +10,7 @@ import { SpaceService } from '../space/services/space.service';
 import { WedocBrowserBridgeService, BrowserUseAction } from './wedoc-browser-bridge.service';
 import { WedocBrowserUseService } from './wedoc-browser-use.service';
 import { WedocAiSkill, WedocSkillsService } from './wedoc-skills.service';
+import { WedocSemanticSearchService } from './wedoc-semantic-search.service';
 import { WedocWebResearchService } from './wedoc-web-research.service';
 
 export interface WedocAiConfigDto {
@@ -574,7 +575,89 @@ export class WedocService {
     private readonly webResearchService: WedocWebResearchService,
     private readonly browserBridge: WedocBrowserBridgeService,
     private readonly browserUseService: WedocBrowserUseService,
+    private readonly semanticSearchService: WedocSemanticSearchService,
   ) {}
+
+  async semanticSearchWorkspace(
+    userId: string,
+    workspaceId: string,
+    query: string,
+    limit = 8,
+    ollamaUrl?: string,
+  ) {
+    const spaces = await this.resolveUserSpaces(userId, workspaceId);
+    const spaceMap = new Map(spaces.map((s) => [s.id, s]));
+    const spaceIds = spaces.map((s) => s.id);
+    if (spaceIds.length === 0) {
+      return { ok: true, mode: 'hybrid-local' as const, ollamaModel: null, indexedCount: 0, results: [] };
+    }
+    const pages = await this.db
+      .selectFrom('pages')
+      .select(['id', 'slugId', 'title', 'spaceId', 'textContent', 'updatedAt'])
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('spaceId', 'in', spaceIds)
+      .limit(500)
+      .execute();
+
+    const mapped = pages.map((p) => ({
+      id: p.id,
+      slugId: p.slugId,
+      title: p.title || 'Untitled',
+      spaceName: spaceMap.get(p.spaceId)?.name || '',
+      spaceSlug: spaceMap.get(p.spaceId)?.slug || '',
+      textContent: String(p.textContent || ''),
+      updatedAt: p.updatedAt ? String(p.updatedAt) : undefined,
+    }));
+
+    const res = await this.semanticSearchService.search(
+      workspaceId,
+      query,
+      mapped,
+      limit,
+      ollamaUrl,
+    );
+    return { ok: true, ...res };
+  }
+
+  async reindexWorkspaceSemantic(
+    userId: string,
+    workspaceId: string,
+    ollamaUrl?: string,
+  ) {
+    const spaces = await this.resolveUserSpaces(userId, workspaceId);
+    const spaceMap = new Map(spaces.map((s) => [s.id, s]));
+    const spaceIds = spaces.map((s) => s.id);
+    if (spaceIds.length === 0) {
+      return { ok: true, indexedCount: 0, updatedCount: 0, ollamaModel: null, mode: 'hybrid-local' as const };
+    }
+    const pages = await this.db
+      .selectFrom('pages')
+      .select(['id', 'slugId', 'title', 'spaceId', 'textContent', 'updatedAt'])
+      .where('workspaceId', '=', workspaceId)
+      .where('deletedAt', 'is', null)
+      .where('spaceId', 'in', spaceIds)
+      .limit(500)
+      .execute();
+
+    const mapped = pages.map((p) => ({
+      id: p.id,
+      slugId: p.slugId,
+      title: p.title || 'Untitled',
+      spaceName: spaceMap.get(p.spaceId)?.name || '',
+      spaceSlug: spaceMap.get(p.spaceId)?.slug || '',
+      textContent: String(p.textContent || ''),
+      updatedAt: p.updatedAt ? String(p.updatedAt) : undefined,
+    }));
+
+    const res = await this.semanticSearchService.syncAndIndexWorkspace(
+      workspaceId,
+      mapped,
+      ollamaUrl,
+      60,
+    );
+    return { ok: true, ...res };
+  }
 
   async getWorkspaceGraph(userId: string, workspaceId: string) {
     const userSpaceIds = this.spaceMemberRepo.getUserSpaceIdsQuery(userId);
@@ -1204,45 +1287,23 @@ export class WedocService {
       }
 
       if (toolName === 'search_pages') {
-        const query = String(args?.query || '').trim().toLowerCase();
-        const spaces = await this.resolveUserSpaces(user.id, workspaceId);
-        const spaceMap = new Map(spaces.map((s) => [s.id, s]));
-        const spaceIds = spaces.map((s) => s.id);
-        const pages =
-          spaceIds.length > 0
-            ? await this.db
-                .selectFrom('pages')
-                .select(['id', 'slugId', 'title', 'spaceId', 'textContent'])
-                .where('workspaceId', '=', workspaceId)
-                .where('deletedAt', 'is', null)
-                .where('spaceId', 'in', spaceIds)
-                .limit(250)
-                .execute()
-            : [];
-        const tokens = query.split(/\s+/).filter(Boolean);
-        const hits = pages
-          .map((p) => {
-            const t = String(p.title || '').toLowerCase();
-            const b = String(p.textContent || '').toLowerCase();
-            let score = 0;
-            if (t.includes(query)) score += 10;
-            if (b.includes(query)) score += 4;
-            for (const tok of tokens) {
-              if (t.includes(tok)) score += 3;
-              if (b.includes(tok)) score += 1;
-            }
-            return { p, score };
-          })
-          .filter((x) => x.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 12)
-          .map(({ p }) => ({
-            id: p.id,
-            slugId: p.slugId,
-            title: p.title || 'Untitled',
-            spaceSlug: spaceMap.get(p.spaceId)?.slug || '',
-            excerpt: String(p.textContent || '').slice(0, 260),
-          }));
+        const query = String(args?.query || '').trim();
+        const sem = await this.semanticSearchWorkspace(
+          user.id,
+          workspaceId,
+          query,
+          12,
+          options?.config?.ollamaUrl,
+        );
+        const hits = sem.results.map((r) => ({
+          id: r.id,
+          slugId: r.slugId,
+          title: r.title,
+          spaceSlug: r.spaceSlug,
+          score: r.score,
+          mode: r.mode,
+          excerpt: r.excerpt.slice(0, 260),
+        }));
         return {
           ok: true,
           summary: `Found ${hits.length} matching page${hits.length === 1 ? '' : 's'} for "${args?.query}"`,

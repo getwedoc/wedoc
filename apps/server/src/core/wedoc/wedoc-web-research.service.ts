@@ -746,7 +746,151 @@ export class WedocWebResearchService {
         } catch {}
       }
 
-      // Linux / universal fallback: preserve original extension so MIME matches if no native cropper ran
+      // Linux / POSIX native crop/resize via Python Pillow (PIL) or ImageMagick (magick/convert)
+      if (process.platform !== 'darwin' && process.platform !== 'win32') {
+        const ratioMap: Record<string, number> = {
+          '16:9': 16 / 9,
+          '4:3': 4 / 3,
+          '3:2': 3 / 2,
+          '1:1': 1,
+          '2:1': 2,
+          '9:16': 9 / 16,
+          '3:4': 3 / 4,
+        };
+        const targetRatio = params.aspectRatio
+          ? ratioMap[String(params.aspectRatio).trim()] || 0
+          : 0;
+        let maxW = 0;
+        if (params.fitWidth === 'full') maxW = 1200;
+        else if (params.fitWidth === 'medium') maxW = 760;
+        else if (params.fitWidth === 'compact') maxW = 480;
+        else if (typeof params.fitWidth === 'number' && params.fitWidth >= 200) {
+          maxW = Math.min(1800, Math.round(params.fitWidth));
+        }
+        const c = params.crop;
+        const hasCrop = Boolean(
+          c &&
+            (c.xPct !== undefined ||
+              c.yPct !== undefined ||
+              c.widthPct !== undefined ||
+              c.heightPct !== undefined),
+        );
+        const xPct = hasCrop ? Math.max(0, Math.min(95, Number(c?.xPct ?? 0))) : 0;
+        const yPct = hasCrop ? Math.max(0, Math.min(95, Number(c?.yPct ?? 0))) : 0;
+        const wPct = hasCrop
+          ? Math.max(5, Math.min(100 - xPct, Number(c?.widthPct ?? 100 - xPct)))
+          : 100;
+        const hPct = hasCrop
+          ? Math.max(5, Math.min(100 - yPct, Number(c?.heightPct ?? 100 - yPct)))
+          : 100;
+
+        // Try Python3 + Pillow first
+        try {
+          const pyCode = [
+            'import os, math',
+            'from PIL import Image',
+            'img = Image.open(os.environ["WEDOC_IN"]).convert("RGBA")',
+            'w, h = img.size',
+            'x = int(round((float(os.environ["WEDOC_XP"]) / 100.0) * w))',
+            'y = int(round((float(os.environ["WEDOC_YP"]) / 100.0) * h))',
+            'cw = max(16, int(round((float(os.environ["WEDOC_WP"]) / 100.0) * w)))',
+            'ch = max(16, int(round((float(os.environ["WEDOC_HP"]) / 100.0) * h)))',
+            'cw = min(cw, w - x); ch = min(ch, h - y)',
+            'tr = float(os.environ["WEDOC_RATIO"])',
+            'if tr > 0:',
+            '    cr = cw / float(ch)',
+            '    if cr > tr * 1.01:',
+            '        nw = max(16, int(round(ch * tr))); x += (cw - nw) // 2; cw = nw',
+            '    elif cr < tr * 0.99:',
+            '        nh = max(16, int(round(cw / tr))); y += (ch - nh) // 2; ch = nh',
+            'img = img.crop((x, y, x + cw, y + ch))',
+            'mw = int(os.environ["WEDOC_MAXW"])',
+            'if mw > 0 and img.width > mw:',
+            '    nh = max(16, int(round(img.height * (mw / float(img.width)))))',
+            '    img = img.resize((mw, nh), Image.LANCZOS)',
+            'img.save(os.environ["WEDOC_OUT"], "PNG")',
+          ].join('\n');
+          execFileSync('python3', ['-c', pyCode], {
+            timeout: 15000,
+            stdio: 'ignore',
+            env: {
+              ...process.env,
+              WEDOC_IN: inputPath,
+              WEDOC_OUT: outPath,
+              WEDOC_XP: String(xPct),
+              WEDOC_YP: String(yPct),
+              WEDOC_WP: String(wPct),
+              WEDOC_HP: String(hPct),
+              WEDOC_RATIO: String(targetRatio),
+              WEDOC_MAXW: String(maxW),
+            },
+          });
+          if (fs.existsSync(outPath) && fs.statSync(outPath).size > 100) {
+            const finalDims = this.getImageDimensions(outPath);
+            const stat = fs.statSync(outPath);
+            return {
+              ok: true,
+              fileName: outFileName,
+              localPath: outPath,
+              viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+              sourceUrl,
+              sizeBytes: stat.size,
+              width: finalDims?.width,
+              height: finalDims?.height,
+              contentType: 'image/png',
+              isImage: true,
+            };
+          }
+        } catch {}
+
+        // Try ImageMagick (magick or convert) as second Linux native option
+        for (const bin of ['magick', 'convert']) {
+          try {
+            const dims = this.getImageDimensions(inputPath);
+            if (!dims) break;
+            let x = Math.round((xPct / 100) * dims.width);
+            let y = Math.round((yPct / 100) * dims.height);
+            let cw = Math.max(16, Math.min(dims.width - x, Math.round((wPct / 100) * dims.width)));
+            let ch = Math.max(16, Math.min(dims.height - y, Math.round((hPct / 100) * dims.height)));
+            if (targetRatio > 0) {
+              const cr = cw / ch;
+              if (cr > targetRatio * 1.01) {
+                const nw = Math.max(16, Math.round(ch * targetRatio));
+                x += Math.floor((cw - nw) / 2);
+                cw = nw;
+              } else if (cr < targetRatio * 0.99) {
+                const nh = Math.max(16, Math.round(cw / targetRatio));
+                y += Math.floor((ch - nh) / 2);
+                ch = nh;
+              }
+            }
+            const args = [inputPath, '-crop', `${cw}x${ch}+${x}+${y}`, '+repage'];
+            if (maxW > 0 && cw > maxW) {
+              args.push('-resize', `${maxW}x`);
+            }
+            args.push(`png:${outPath}`);
+            execFileSync(bin, args, { timeout: 15000, stdio: 'ignore' });
+            if (fs.existsSync(outPath) && fs.statSync(outPath).size > 100) {
+              const finalDims = this.getImageDimensions(outPath);
+              const stat = fs.statSync(outPath);
+              return {
+                ok: true,
+                fileName: outFileName,
+                localPath: outPath,
+                viewUrl: `/api/wedoc/media/${encodeURIComponent(outFileName)}`,
+                sourceUrl,
+                sizeBytes: stat.size,
+                width: finalDims?.width,
+                height: finalDims?.height,
+                contentType: 'image/png',
+                isImage: true,
+              };
+            }
+          } catch {}
+        }
+      }
+
+      // Universal fallback: preserve original extension so MIME matches if no native cropper ran
       const origExt = path.extname(inputPath).toLowerCase() || '.png';
       const fallbackName =
         origExt === '.png' ? outFileName : outFileName.replace(/\.png$/i, origExt);

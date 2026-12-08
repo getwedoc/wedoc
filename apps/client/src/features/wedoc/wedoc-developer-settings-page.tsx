@@ -9,11 +9,24 @@ import {
   Divider,
   Group,
   Paper,
+  SegmentedControl,
   Stack,
   Text,
+  TextInput,
   Title,
 } from "@mantine/core";
-import { copyToClipboard } from "@/features/wedoc/wedoc-api";
+import {
+  copyToClipboard,
+  fetchWorkspaceSyncStatus,
+  loadAiConfig,
+  reindexWorkspaceSemantic,
+  runWorkspaceSync,
+  saveWorkspaceSyncConfig,
+  SemanticSearchHit,
+  semanticSearchWorkspace,
+  WedocSyncConfig,
+  WedocSyncMode,
+} from "@/features/wedoc/wedoc-api";
 
 const DOCKER_COMMANDS = `git clone https://github.com/getwedoc/wedoc.git
 cd wedoc
@@ -30,6 +43,24 @@ export default function WedocDeveloperSettingsPage() {
     workspaceName?: string;
     mode?: string;
   } | null>(null);
+
+  const [syncCfg, setSyncCfg] = useState<WedocSyncConfig>({
+    mode: "off",
+    syncFolderPath: "",
+    gitRemoteUrl: "",
+    gitBranch: "main",
+    lastSyncAt: null,
+    lastSyncOk: null,
+    lastSyncSummary: "",
+    lastSyncedPages: 0,
+  });
+  const [syncing, setSyncing] = useState(false);
+  const [syncNotice, setSyncNotice] = useState("");
+
+  const [semanticQuery, setSemanticQuery] = useState("");
+  const [semanticLoading, setSemanticLoading] = useState(false);
+  const [semanticMeta, setSemanticMeta] = useState("");
+  const [semanticHits, setSemanticHits] = useState<SemanticSearchHit[]>([]);
 
   const desktop: any =
     typeof window !== "undefined" ? (window as any).wedocDesktop : null;
@@ -50,7 +81,81 @@ export default function WedocDeveloperSettingsPage() {
 
   useEffect(() => {
     loadConfig();
+    fetchWorkspaceSyncStatus()
+      .then((res) => {
+        if (res?.ok && res.config) setSyncCfg(res.config);
+      })
+      .catch(() => {});
   }, []);
+
+  const handleChooseSyncFolder = async () => {
+    if (desktop && typeof desktop.chooseSyncFolder === "function") {
+      const res = await desktop.chooseSyncFolder(syncCfg.syncFolderPath || undefined);
+      if (res?.ok && res.folder) {
+        const next = { ...syncCfg, mode: "folder" as WedocSyncMode, syncFolderPath: res.folder };
+        setSyncCfg(next);
+        await saveWorkspaceSyncConfig(next).catch(() => {});
+        setSyncNotice(`Sync folder set to ${res.folder}`);
+      }
+    }
+  };
+
+  const handleSaveAndRunSync = async () => {
+    setSyncing(true);
+    setSyncNotice("");
+    try {
+      await saveWorkspaceSyncConfig({
+        mode: syncCfg.mode,
+        syncFolderPath: syncCfg.syncFolderPath,
+        gitRemoteUrl: syncCfg.gitRemoteUrl,
+        gitBranch: syncCfg.gitBranch || "main",
+      });
+      const res = await runWorkspaceSync();
+      if (res?.config) setSyncCfg(res.config);
+      setSyncNotice(res?.summary || (res?.ok ? "Sync completed." : res?.error || "Sync failed."));
+    } catch (err: any) {
+      setSyncNotice(err?.message || "Sync failed.");
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleReindexSemantic = async () => {
+    setSemanticLoading(true);
+    try {
+      const aiCfg = loadAiConfig();
+      const res = await reindexWorkspaceSemantic(aiCfg.ollamaUrl);
+      setSemanticMeta(
+        `Indexed ${res.indexedCount} page(s) using ${
+          res.ollamaModel ? `Ollama (${res.ollamaModel})` : "Offline Hybrid Vector Engine"
+        }.`,
+      );
+    } catch (err: any) {
+      setSemanticMeta(err?.message || "Semantic reindex failed.");
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
+
+  const handleSemanticSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!semanticQuery.trim()) return;
+    setSemanticLoading(true);
+    try {
+      const aiCfg = loadAiConfig();
+      const res = await semanticSearchWorkspace(semanticQuery.trim(), 8, aiCfg.ollamaUrl);
+      setSemanticHits(res.results || []);
+      setSemanticMeta(
+        `${res.results.length} semantic match(es) across ${res.indexedCount} indexed page(s) · Engine: ${
+          res.ollamaModel ? `Ollama (${res.ollamaModel})` : "Offline Hybrid Vectors"
+        }`,
+      );
+    } catch (err: any) {
+      setSemanticMeta(err?.message || "Semantic search failed.");
+    } finally {
+      setSemanticLoading(false);
+    }
+  };
 
   const flashNotice = (msg: string) => {
     setNotice(msg);
@@ -100,7 +205,7 @@ export default function WedocDeveloperSettingsPage() {
               Developer &amp; Docker (Optional)
             </Title>
             <Badge variant="outline" size="md">
-              WeDoc v2.6.6
+              WeDoc v2.7.0
             </Badge>
           </Group>
           <Text size="sm" c="dimmed" mt={6}>
@@ -157,6 +262,160 @@ export default function WedocDeveloperSettingsPage() {
               <Text size="xs" c="dimmed">
                 {notice}
               </Text>
+            )}
+          </Stack>
+        </Paper>
+
+        <Paper p="lg" radius="md" withBorder>
+          <Stack gap="sm">
+            <Group justify="space-between" align="center" wrap="wrap">
+              <Text fw={700} size="md">
+                Cross-Device Workspace Sync (Folder &amp; Git)
+              </Text>
+              <Badge variant="outline" size="sm">
+                {syncCfg.mode === "folder"
+                  ? "Folder Sync"
+                  : syncCfg.mode === "git"
+                    ? "Git Remote Sync"
+                    : "Local Mirror Only"}
+              </Badge>
+            </Group>
+            <Text size="xs" c="dimmed">
+              Keep your workspace Markdown pages synced across macOS, Windows, and Linux via iCloud Drive, OneDrive, Dropbox, Syncthing, or any private Git repository.
+            </Text>
+            <SegmentedControl
+              size="xs"
+              value={syncCfg.mode}
+              onChange={(val) =>
+                setSyncCfg((prev) => ({ ...prev, mode: val as WedocSyncMode }))
+              }
+              data={[
+                { label: "Local Mirror", value: "off" },
+                { label: "Folder Sync (iCloud / OneDrive / Dropbox)", value: "folder" },
+                { label: "Git Remote Sync", value: "git" },
+              ]}
+            />
+
+            {syncCfg.mode === "folder" && (
+              <Group align="flex-end" gap="xs" wrap="nowrap">
+                <TextInput
+                  style={{ flex: 1 }}
+                  size="xs"
+                  label="Shared Sync Folder"
+                  placeholder="Select an iCloud Drive, OneDrive, Dropbox, or Syncthing folder..."
+                  value={syncCfg.syncFolderPath}
+                  onChange={(e) =>
+                    setSyncCfg((prev) => ({ ...prev, syncFolderPath: e.currentTarget.value }))
+                  }
+                />
+                {desktop && typeof desktop.chooseSyncFolder === "function" && (
+                  <Button size="xs" variant="default" onClick={handleChooseSyncFolder}>
+                    Browse...
+                  </Button>
+                )}
+              </Group>
+            )}
+
+            {syncCfg.mode === "git" && (
+              <Group grow gap="xs">
+                <TextInput
+                  size="xs"
+                  label="Git Remote URL (Optional)"
+                  placeholder="https://github.com/you/my-wedoc-notes.git"
+                  value={syncCfg.gitRemoteUrl}
+                  onChange={(e) =>
+                    setSyncCfg((prev) => ({ ...prev, gitRemoteUrl: e.currentTarget.value }))
+                  }
+                />
+                <TextInput
+                  size="xs"
+                  label="Branch"
+                  placeholder="main"
+                  value={syncCfg.gitBranch}
+                  onChange={(e) =>
+                    setSyncCfg((prev) => ({ ...prev, gitBranch: e.currentTarget.value }))
+                  }
+                />
+              </Group>
+            )}
+
+            <Group justify="space-between" align="center" mt={4}>
+              <Text size="xs" c="dimmed">
+                {syncCfg.lastSyncAt
+                  ? `Last synced: ${new Date(syncCfg.lastSyncAt).toLocaleString()} (${syncCfg.lastSyncedPages} pages)`
+                  : "Not synced yet."}
+              </Text>
+              <Button size="xs" loading={syncing} onClick={handleSaveAndRunSync}>
+                Save &amp; Sync Now
+              </Button>
+            </Group>
+
+            {(syncNotice || syncCfg.lastSyncSummary) && (
+              <Text size="xs" c={syncCfg.lastSyncOk === false ? "red" : "dimmed"}>
+                {syncNotice || syncCfg.lastSyncSummary}
+              </Text>
+            )}
+          </Stack>
+        </Paper>
+
+        <Paper p="lg" radius="md" withBorder>
+          <Stack gap="sm">
+            <Group justify="space-between" align="center" wrap="wrap">
+              <Text fw={700} size="md">
+                Offline Local Semantic Search (RAG)
+              </Text>
+              <Button size="xs" variant="default" loading={semanticLoading} onClick={handleReindexSemantic}>
+                Reindex Workspace
+              </Button>
+            </Group>
+            <Text size="xs" c="dimmed">
+              Automatically uses local Ollama embedding models (e.g. nomic-embed-text) when installed, or falls back to WeDoc&apos;s zero-setup offline hybrid semantic vector engine.
+            </Text>
+            <form onSubmit={handleSemanticSearch}>
+              <Group gap="xs">
+                <TextInput
+                  style={{ flex: 1 }}
+                  size="xs"
+                  placeholder="Search by concept or topic across your workspace..."
+                  value={semanticQuery}
+                  onChange={(e) => setSemanticQuery(e.currentTarget.value)}
+                />
+                <Button size="xs" type="submit" loading={semanticLoading}>
+                  Semantic Search
+                </Button>
+              </Group>
+            </form>
+            {semanticMeta && (
+              <Text size="xs" c="dimmed">
+                {semanticMeta}
+              </Text>
+            )}
+            {semanticHits.length > 0 && (
+              <Stack gap={6}>
+                {semanticHits.map((hit) => (
+                  <Paper key={hit.id} p="xs" withBorder radius="sm">
+                    <Group justify="space-between" align="center">
+                      <Text
+                        size="sm"
+                        fw={600}
+                        component={Link}
+                        to={hit.spaceSlug ? `/s/${hit.spaceSlug}/p/${hit.slugId}` : `/p/${hit.slugId}`}
+                        style={{ textDecoration: "none", color: "inherit" }}
+                      >
+                        {hit.title}
+                      </Text>
+                      <Badge size="xs" variant="light">
+                        {Math.round(hit.score * 100)}% · {hit.spaceName || "Page"}
+                      </Badge>
+                    </Group>
+                    {hit.excerpt && (
+                      <Text size="xs" c="dimmed" lineClamp={2} mt={2}>
+                        {hit.excerpt}
+                      </Text>
+                    )}
+                  </Paper>
+                ))}
+              </Stack>
             )}
           </Stack>
         </Paper>

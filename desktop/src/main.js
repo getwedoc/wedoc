@@ -457,7 +457,7 @@ function createWindow() {
     return { action: "deny" };
   });
 
-  // Configure embedded WeDoc Edge Browser (<webview>) so links & popups stay live inside the panel
+  // Configure embedded WeDoc Edge Browser (<webview>) so links, popups, and Clip-to-Page context menu work smoothly
   app.on("web-contents-created", (_event, contents) => {
     if (contents.getType() === "webview") {
       contents.setWindowOpenHandler(({ url }) => {
@@ -465,6 +465,110 @@ function createWindow() {
           contents.loadURL(url).catch(() => {});
         }
         return { action: "deny" };
+      });
+      contents.on("context-menu", (_ctxEvent, params) => {
+        const pageUrl = contents.getURL() || "";
+        const pageTitle = contents.getTitle() || pageUrl;
+        const selectionText = String(params.selectionText || "").trim();
+        const linkURL = String(params.linkURL || "").trim();
+        const srcURL = String(params.srcURL || "").trim();
+        const isImage = params.mediaType === "image" && /^https?:\/\//i.test(srcURL);
+
+        const dispatchClip = (detail) => {
+          if (!mainWindow || mainWindow.isDestroyed()) return;
+          mainWindow.webContents
+            .executeJavaScript(
+              `window.dispatchEvent(new CustomEvent("wedoc:browser-clip", { detail: ${JSON.stringify(detail)} }));`,
+            )
+            .catch(() => {});
+        };
+
+        const menuItems = [];
+        if (selectionText) {
+          menuItems.push(
+            {
+              label: "Send Selection to Active WeDoc Page",
+              click: () =>
+                dispatchClip({
+                  action: "clip-selection",
+                  text: selectionText,
+                  url: pageUrl,
+                  title: pageTitle,
+                }),
+            },
+            {
+              label: "Ask WeDoc AI About Selection",
+              click: () =>
+                dispatchClip({
+                  action: "ask-selection",
+                  text: selectionText,
+                  url: pageUrl,
+                  title: pageTitle,
+                }),
+            },
+            { type: "separator" },
+          );
+        }
+        if (isImage) {
+          menuItems.push(
+            {
+              label: "Send Image to Active WeDoc Page",
+              click: () =>
+                dispatchClip({
+                  action: "clip-image",
+                  imageUrl: srcURL,
+                  url: pageUrl,
+                  title: pageTitle,
+                }),
+            },
+            {
+              label: "Ask WeDoc AI About Image",
+              click: () =>
+                dispatchClip({
+                  action: "ask-image",
+                  imageUrl: srcURL,
+                  url: pageUrl,
+                  title: pageTitle,
+                }),
+            },
+            { type: "separator" },
+          );
+        }
+        if (/^https?:\/\//i.test(linkURL)) {
+          menuItems.push({
+            label: "Open Link in New Edge Tab",
+            click: () =>
+              dispatchClip({
+                action: "open-new-tab",
+                url: linkURL,
+                title: linkURL,
+              }),
+          });
+        }
+        menuItems.push(
+          {
+            label: "Clip Entire Page to WeDoc",
+            click: () =>
+              dispatchClip({
+                action: "clip-page",
+                url: pageUrl,
+                title: pageTitle,
+              }),
+          },
+          { type: "separator" },
+          { role: "copy", enabled: Boolean(selectionText) },
+          {
+            label: "Back",
+            enabled: contents.navigationHistory?.canGoBack?.() ?? contents.canGoBack(),
+            click: () => contents.goBack(),
+          },
+          {
+            label: "Reload",
+            click: () => contents.reload(),
+          },
+        );
+        const ctxMenu = Menu.buildFromTemplate(menuItems);
+        ctxMenu.popup({ window: mainWindow || undefined });
       });
     }
   });
@@ -686,11 +790,95 @@ function createTray() {
   } catch {}
 }
 
+// Lightweight GitHub Releases update checker (cached 6h, 100% silent when offline)
+let cachedUpdateResult = null;
+let cachedUpdateAt = 0;
+
+function compareSemver(a, b) {
+  const pa = String(a || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0").replace(/^v/i, "").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) > (pb[i] || 0)) return 1;
+    if ((pa[i] || 0) < (pb[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function pickDownloadUrlForPlatform(assets, fallbackUrl) {
+  const list = Array.isArray(assets) ? assets : [];
+  const findAsset = (re) => list.find((a) => re.test(String(a?.name || "")))?.browser_download_url;
+  if (process.platform === "darwin") {
+    return (
+      (process.arch === "arm64" ? findAsset(/arm64\.dmg$/i) : findAsset(/(?<!arm64)\.dmg$/i)) ||
+      fallbackUrl
+    );
+  }
+  if (process.platform === "win32") {
+    return findAsset(/x64\.exe$/i) || findAsset(/\.appx$/i) || fallbackUrl;
+  }
+  return findAsset(/\.AppImage$/i) || findAsset(/\.deb$/i) || fallbackUrl;
+}
+
+function fetchLatestGithubRelease() {
+  return new Promise((resolve) => {
+    const req = https.get(
+      "https://api.github.com/repos/getwedoc/wedoc/releases/latest",
+      {
+        headers: {
+          "User-Agent": `WeDoc-Desktop/${APP_VERSION}`,
+          Accept: "application/vnd.github+json",
+        },
+        timeout: 6000,
+      },
+      (res) => {
+        let raw = "";
+        res.on("data", (d) => (raw += d.toString()));
+        res.on("end", () => {
+          try {
+            if (res.statusCode !== 200) {
+              resolve({ ok: false, updateAvailable: false, currentVersion: APP_VERSION });
+              return;
+            }
+            const parsed = JSON.parse(raw);
+            const latestTag = String(parsed.tag_name || "").trim();
+            const latestVersion = latestTag.replace(/^v/i, "");
+            const updateAvailable = Boolean(latestVersion && compareSemver(latestVersion, APP_VERSION) > 0);
+            const releaseUrl = parsed.html_url || "https://github.com/getwedoc/wedoc/releases/latest";
+            resolve({
+              ok: true,
+              currentVersion: APP_VERSION,
+              latestVersion: latestVersion || APP_VERSION,
+              tagName: latestTag || `v${APP_VERSION}`,
+              updateAvailable,
+              releaseUrl,
+              downloadUrl: pickDownloadUrlForPlatform(parsed.assets, releaseUrl),
+              publishedAt: parsed.published_at || null,
+            });
+          } catch {
+            resolve({ ok: false, updateAvailable: false, currentVersion: APP_VERSION });
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve({ ok: false, updateAvailable: false, currentVersion: APP_VERSION });
+    });
+    req.on("error", () => {
+      resolve({ ok: false, updateAvailable: false, currentVersion: APP_VERSION });
+    });
+  });
+}
+
 // IPC Handlers
 ipcMain.handle("wedoc:get-config", () => {
   const cfg = readConfig();
   return {
     version: APP_VERSION,
+    platform: process.platform,
+    arch: process.arch,
+    appSupportDir: APP_SUPPORT_DIR,
+    mcpServerPath: path.join(APP_SUPPORT_DIR, "mcp-server.js"),
     mode: cfg.mode,
     activeServer: cfg.activeServer,
     workspaceDir: cfg.workspaceDir,
@@ -703,8 +891,37 @@ ipcMain.handle("wedoc:get-config", () => {
       multiWorkspace: true,
       localFolders: true,
       embeddedBrowser: true,
+      updateChecker: true,
+      syncFolderPicker: true,
     },
   };
+});
+
+ipcMain.handle("wedoc:check-updates", async (_event, force = false) => {
+  const now = Date.now();
+  if (!force && cachedUpdateResult && now - cachedUpdateAt < 6 * 60 * 60 * 1000) {
+    return cachedUpdateResult;
+  }
+  const res = await fetchLatestGithubRelease();
+  if (res.ok) {
+    cachedUpdateResult = res;
+    cachedUpdateAt = now;
+  }
+  return res;
+});
+
+ipcMain.handle("wedoc:choose-sync-folder", async (_event, defaultPath) => {
+  if (!mainWindow || mainWindow.isDestroyed()) return { ok: false };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Choose Sync Folder (iCloud Drive, OneDrive, Dropbox, or Local Folder)",
+    defaultPath: defaultPath || os.homedir(),
+    properties: ["openDirectory", "createDirectory"],
+    buttonLabel: "Select Sync Folder",
+  });
+  if (result.canceled || !result.filePaths?.[0]) {
+    return { ok: false, canceled: true };
+  }
+  return { ok: true, folder: result.filePaths[0] };
 });
 
 ipcMain.handle("wedoc:open-local", async () => {
